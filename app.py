@@ -144,6 +144,10 @@ ROLES = {
     "fjv_flow_lh":       "Fjärrvärme-flöde (l/h)",
     "fjv_power_kw":      "Fjärrvärme-effekt (kW)",
     "tapwater_flow_m3h": "Tappvatten-flöde (m3/h)",
+    "fjv_energy_kwh":    "Fjärrvärme-energi, ACKUMULERAD räknare (kWh; Kamstrup 'energy'. Bind som 'fjv/kamstrup/values|energy')",
+    "fjv_volume_m3":     "Fjärrvärme-volym, ACKUMULERAD räknare (m3; Kamstrup 'volume')",
+    "fjv_tempdiff_k":    "Kamstrup tempDiff (mätarens egna delta-T, K)",
+    "kamin_on":          "Kamin på/av (1/0) - valfri händellogg, filtrerar marsregressionen",
 }
 
 DEFAULT_CONFIG = {
@@ -718,6 +722,38 @@ def get_sample(role):
     return None
 
 
+def log_energy_hour():
+    """Tim-delta av den ACKUMULERADE fjv-energin (Kamstrup 'energy', kWh).
+
+    Mätarens räknare är sanningen: inga integrationsfel som vid
+    effektsampling, och differensen per timme är marsregressionens
+    renaste beroendevariabel. Räknarbyte/nollställning (val < start)
+    loggar inget Tim-delta, bara en rad i loggen."""
+    with _lock:
+        rec = _state["samples"].get("fjv_energy_kwh")
+        e_hour = _state.get("energy_hour") or {}
+    if not rec or time.time() - rec["ts"] > 7200:
+        return
+    val = float(rec["value"])
+    hour = int(time.time() // 3600)
+    if not e_hour:
+        with _lock:
+            _state["energy_hour"] = {"hour": hour, "start": val}
+        return
+    if hour == e_hour["hour"]:
+        return
+    delta = val - e_hour["start"]
+    if delta >= 0:
+        log_sample("fjv_energy_h_kwh", round(delta, 3))
+    else:
+        log_change("energy_reset",
+                   f"fjv-energiräknare minskade ({e_hour['start']} -> {val} kWh): "
+                   "nollställd/utbytt, tim-delta hoppas över")
+    with _lock:
+        _state["energy_hour"] = {"hour": hour, "start": val}
+
+
+
 def current_ute():
     """Föredrar MQTT-ute; faller tillbaka på väder-APIts nu-prognos."""
     ute = get_sample("ute_temp_c")
@@ -1081,6 +1117,7 @@ def control_loop():
                 val = get_sample(role)
                 if val is not None:
                     log_sample(role, val)
+            log_energy_hour()
             HEARTBEAT_FILE.write_text(str(int(time.time())))
         except Exception:
             import traceback
@@ -1110,6 +1147,10 @@ h2{font-size:.85em;letter-spacing:.1em;text-transform:uppercase;color:var(--mut)
 margin:26px 4px 10px}
 .card{background:var(--card);border-radius:14px;padding:15px 17px;margin:8px 0;
 display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.card.col{display:block}
+.card.col label{margin:0 0 4px}
+.card.col .muted{display:block;margin:0 0 8px;font-size:.85em}
+.card.col input,.card.col select{margin:0}
 .big{font-size:1.9em;font-weight:700;font-variant-numeric:tabular-nums}
 .lbl{color:var(--mut);font-size:.95em}
 .muted{color:var(--mut)}
@@ -1214,33 +1255,19 @@ DASH_T = """
 <div class="chips">
  <span class="chip {{ 'ok' if mqtt_ok else 'warn' }}">MQTT {{ 'ansluten' if mqtt_ok else err }}</span>
  <span class="chip">Läge: {{ mode }}</span>
- <span class="chip {{ 'ok' if auto_on else 'warn' }}">Reglering {{ 'PÅ' if auto_on else 'AV' }}</span>
+ <span class="chip {{ 'ok' if auto_on else 'warn' }}">{{ auto_lbl }}</span>
  <span class="chip">Väder: {{ last_weather }}</span>
 </div>
-
-<h2>Ställ in temperatur</h2>
-<div class="setbtns">
- <form method="post" action="/setpoint"><input type="hidden" name="v" value="22.5">
-  <button class="{{ 'cur' if bor|string == '22.5' }}">22,5°</button></form>
- <form method="post" action="/setpoint"><input type="hidden" name="v" value="23.0">
-  <button class="{{ 'cur' if bor|string == '23.0' }}">23,0°</button></form>
- <form method="post" action="/setpoint"><input type="hidden" name="v" value="23.5">
-  <button class="{{ 'cur' if bor|string == '23.5' }}">23,5°</button></form>
-</div>
-<div class="card"><span>Bör-värde (mål rumstemperatur)</span>
-<form method="post" action="/setpoint">
-<input name="v" type="number" step="0.5" value="{{ bor }}" style="max-width:110px">
-<button>Spara</button></form></div>
 
 <h2>Vår styrning</h2>
 <div class="card"><span>Inject (fejkad utetemp)</span>
 <span class="big" id="v-inject">{{ inject }} °C</span></div>
 <div class="card"><span>Influence (vår Påverkan)</span>
 <span class="big" id="v-influence">{{ influence }} °C</span></div>
-<div class="card"><span>Justera Påverkan (offset_c) direkt</span>
-<form method="post" action="/offset">
-<input name="v" type="number" step="0.5" value="{{ off }}" style="max-width:110px">
-<button>Spara</button></form></div>
+<div class="card"><span>Bör-värde (mål rumstemperatur)</span>
+<span class="big">{{ bor }} °C</span>
+<a href="/tuning">Ändra i Styrning →</a></div>
+{{ reg_status }}
 {{ spark }}
 
 <h2>MQTT-ingångar</h2>
@@ -1248,13 +1275,6 @@ DASH_T = """
 {% for r in rows %}<tr><td>{{r.role}}</td><td>{{r.val}}</td>
 <td class="muted">{{r.age}}</td><td class="muted">{{r.topic}}{{r.diag}}</td></tr>{% endfor %}
 </table>
-
-<h2>Rumsreglering: är/bör</h2>
-<div class="card"><span>Är-värde (rumstemperatur)</span><span class="big">{{ ar }} °C</span></div>
-<div class="card {{ 'ok' if auto_on else 'warn' }}">
-<span>Självlärande reglering {{ 'PÅ' if auto_on else 'AV' }}</span>
-<form method="post" action="/auto"><button>{{ 'Stäng av' if auto_on else 'Slå på' }}</button></form></div>
-{{ learn_table }}
 
 <h2>Väder, {{ place }} (Open-Meteo, lat {{lat}} lon {{lon}})</h2>
 <div class="card"><span>Ute / Köldfaktor</span><span class="big">{{ w_temp }} / {{ w_kold }} °C</span></div>
@@ -1321,25 +1341,63 @@ topicutforskaren bryter ut nycklarna automatiskt.</p>
 """
 
 TUNE_T = """
+<h2>Rumstemperatur: är/bör</h2>
+<div class="card"><span>Är-värde (rumstemperatur)</span><span class="big">{{ ar }} °C</span></div>
+<div class="card {{ 'ok' if auto_on else 'warn' }}">
+<span>Självlärande reglering {{ 'PÅ' if auto_on else 'AV' }}</span>
+<form method="post" action="/auto"><button>{{ 'Stäng av' if auto_on else 'Slå på' }}</button></form></div>
+<div class="setbtns">
+ <form method="post" action="/setpoint"><input type="hidden" name="v" value="22.5">
+  <button class="{{ 'cur' if bor|string == '22.5' }}">22,5°</button></form>
+ <form method="post" action="/setpoint"><input type="hidden" name="v" value="23.0">
+  <button class="{{ 'cur' if bor|string == '23.0' }}">23,0°</button></form>
+ <form method="post" action="/setpoint"><input type="hidden" name="v" value="23.5">
+  <button class="{{ 'cur' if bor|string == '23.5' }}">23,5°</button></form>
+</div>
+<div class="card"><span>Bör-värde (mål rumstemperatur)</span>
+<form method="post" action="/setpoint">
+<input name="v" type="number" step="0.5" value="{{ bor }}">
+<button>Spara</button></form></div>
+{{ learn_table }}
+
 <h2>Injektionsparametrar</h2>
 <form method="post" action="/tuning">
-<table>
-<tr><td>Mode</td><td><select name="mode">
+<div class="card col"><label for="mode">Mode</label>
+<select name="mode" id="mode">
  <option value="shadow" {{sel}}>shadow (publicerar, ESP32/digipot av)</option>
- <option value="active" {{sel2}}>active</option></select></td></tr>
-<tr><td>offset_c<div class="muted">konstant Påverkan; positiv = energibesparing</div></td>
-<td><input name="offset_c" value="{{i['offset_c']}}"></td></tr>
-<tr><td>pre_gain<div class="muted">grader Inject per grads prognosändring; positiv = värmer ikapp köldknäcken</div></td>
-<td><input name="pre_gain" value="{{i['pre_gain']}}"></td></tr>
-<tr><td>pre_hours</td><td><input name="pre_hours" value="{{i['pre_hours']}}"></td></tr>
-<tr><td>koldfaktor_gain<div class="muted">0–1 av vindavkylningen som fejkad extrakyla; dämpa: ert hus förlorar bara ~1,6 kWh/dag extra per m/s vind</div></td>
-<td><input name="koldfaktor_gain" value="{{i['koldfaktor_gain']}}"></td></tr>
-<tr><td>solar_gain<div class="muted">grader fejkad extra värme per 100 W/m²</div></td>
-<td><input name="solar_gain" value="{{i['solar_gain']}}"></td></tr>
-<tr><td>Publicera Inject/Influence</td>
-<td><select name="pub"><option value="on" {{p1}}>on</option>
-<option value="off" {{p2}}>off</option></select></td></tr>
-</table><button>Spara</button></form>
+ <option value="active" {{sel2}}>active</option></select></div>
+
+<div class="card col"><label for="offset_c">offset_c</label>
+<span class="muted">konstant Påverkan; positiv = energibesparing</span>
+<input name="offset_c" id="offset_c" value="{{i['offset_c']}}"></div>
+
+<div class="card col"><label for="pre_gain">pre_gain</label>
+<span class="muted">grader Inject per grads prognosändring; positiv = värmer ikapp köldknäcken</span>
+<input name="pre_gain" id="pre_gain" value="{{i['pre_gain']}}"></div>
+
+<div class="card col"><label for="pre_hours">pre_hours</label>
+<span class="muted">prognoshorisont i timmar (1-48); husets tidskonstant är ~48 h - testa 12-24</span>
+<input name="pre_hours" id="pre_hours" value="{{i['pre_hours']}}"></div>
+
+<div class="card col"><label for="koldfaktor_gain">koldfaktor_gain</label>
+<span class="muted">0-1 av vindavkylningen som fejkad extrakyla; dämpa: huset förlorar bara ~1,6 kWh/dag extra per m/s vind</span>
+<input name="koldfaktor_gain" id="koldfaktor_gain" value="{{i['koldfaktor_gain']}}"></div>
+
+<div class="card col"><label for="solar_gain">solar_gain</label>
+<span class="muted">grader fejkad extra värme per 100 W/m²</span>
+<input name="solar_gain" id="solar_gain" value="{{i['solar_gain']}}"></div>
+
+<div class="card col"><label for="pub">Publicera Inject/Influence</label>
+<select name="pub" id="pub"><option value="on" {{p1}}>on</option>
+<option value="off" {{p2}}>off</option></select></div>
+<button>Spara</button></form>
+
+<div class="card"><span>Inject (fejkad utetemp)</span>
+<span class="big" id="v-inject">{{ inject }} °C</span></div>
+<div class="card"><span>Influence (vår Påverkan)</span>
+<span class="big" id="v-influence">{{ influence }} °C</span></div>
+{{ spark }}
+
 <h2>Formel</h2>
 <p class="muted">Inject = ute + offset + koldfaktor_gain·(köldfaktor − ute, enbart kyliga)
 + solar_gain·sol/100 + pre_gain·(T_prognos(pre_hours) − ute), klippt till [min, max].
@@ -1459,25 +1517,36 @@ def dashboard():
                         reverse=True)[:12]:
         learn_rows += (f"<tr><td>{bd} … {bd + int(a['band_size'])} °C"
                        f" köldfaktor</td><td>{v:+.2f} °C</td></tr>")
-    learn_table = ""
+    bands_table = ""
     if learn_rows:
-        learn_table = ("<h2>Regulatorns minne (inlärd korrigering per"
+        bands_table = ("<h2>Regulatorns minne (inlärd korrigering per"
                        " köldfaktorband)</h2><table><tr><th>Band</th>"
                        "<th>Korrigering</th></tr>"
                        f"{learn_rows}</table>"
                        '<p class="muted">Positiv korrigering = ökat'
                        " värmebehov: Inject sänks med samma belopp"
                        " (högre inject = fejk varmare = mindre värme).</p>")
+    reg_status = ""
     if _state.get("last_reg"):
         lg = _state["last_reg"]
-        learn_table += (f'<p class="muted">Senaste reglering: fel {lg["err"]} °C'
-                        f', korrigering {lg["corr"]} °C (positivt = mer värme),'
-                        f' band {lg["band"]}'
-                        + (f', effekt {lg["pw"]} kW'
-                           if lg.get("pw") is not None else '')
-                        + (', tappstopp: regleringen pausad'
-                           if lg.get("pw_tap") else '')
-                        + '.</p>')
+        reg_status = (f'<div class="card"><span>Senaste reglering</span>'
+                      f'<span class="muted">fel {lg["err"]} °C'
+                      f', korrigering {lg["corr"]} °C (positivt = mer värme),'
+                      f' band {lg["band"]}'
+                      + (f', effekt {lg["pw"]} kW'
+                         if lg.get("pw") is not None else '')
+                      + (', tappstopp: regleringen pausad'
+                         if lg.get("pw_tap") else '')
+                      + '.</span></div>')
+
+    auto_on = (a.get("enabled") == "on")
+    # chip-text: shadow-läget styr inget fysiskt - det SKALL synas
+    if not auto_on:
+        auto_lbl = "Inlärning AV"
+    elif CONFIG["injector"]["mode"] == "shadow":
+        auto_lbl = "Inlärning PÅ (shadow)"
+    else:
+        auto_lbl = "Reglering PÅ (active)"
 
     return render(DASH_T, dash=True, active="hem",
         mqtt_ok=_state["mqtt_connected"],
@@ -1485,6 +1554,7 @@ def dashboard():
         place=CONFIG["location"].get("place") or "-",
         err=_state["mqtt_error"] or "inte ansluten",
         mode=CONFIG["injector"]["mode"],
+        auto_lbl=auto_lbl,
         last_weather=(f"senast {fmt_age(_state['last_weather_ok'])}"
                       if _state["last_weather_ok"] else "väntar på svar"),
         inject=_state["inject_c"], influence=_state["influence_c"],
@@ -1503,7 +1573,8 @@ def dashboard():
         pre_h=CONFIG["injector"]["pre_hours"],
         spark=Markup(spark_svg()), w_forecast_svg=Markup(forecast_svg),
         ar=ar, bor=a["setpoint_c"],
-        auto_on=(a.get("enabled") == "on"), learn_table=Markup(learn_table))
+        auto_on=auto_on, learn_table=Markup(bands_table),
+        reg_status=Markup(reg_status))
 
 
 # --------------------------------------------------------------- v0.20 webb
@@ -1774,10 +1845,48 @@ async def setup_post(request: Request):
     return RedirectResponse("/", status_code=303)
 
 
+def bands_and_status():
+    """Styrning-sidans regulator-block: bands-minnet + senaste reglersvar."""
+    a = CONFIG["auto"]
+    rows_html = ""
+    for bd, v in sorted(((int(k), val) for k, val in a["bands"].items()),
+                        reverse=True)[:12]:
+        rows_html += (f"<tr><td>{bd} … {bd + int(a['band_size'])} °C"
+                      f" köldfaktor</td><td>{v:+.2f} °C</td></tr>")
+    out = ""
+    if rows_html:
+        out += ("<h2>Regulatorns minne (inlärd korrigering per"
+                " köldfaktorband)</h2><table><tr><th>Band</th>"
+                "<th>Korrigering</th></tr>"
+                f"{rows_html}</table>"
+                '<p class="muted">Positiv korrigering = ökat värmebehov:'
+                " Inject sänks med samma belopp (högre inject = fejk"
+                " varmare = mindre värme).</p>")
+    if _state.get("last_reg"):
+        lg = _state["last_reg"]
+        out += (f'<p class="muted">Senaste reglering: fel {lg["err"]} °C'
+                f', korrigering {lg["corr"]} °C (positivt = mer värme),'
+                f' band {lg["band"]}'
+                + (f', effekt {lg["pw"]} kW' if lg.get("pw") is not None
+                   else '')
+                + (', tappstopp: regleringen pausad' if lg.get("pw_tap")
+                   else '')
+                + '.</p>')
+    return out
+
+
 @app.get("/tuning", response_class=HTMLResponse)
 def tune_get():
     i = CONFIG["injector"]
+    a = CONFIG["auto"]
+    rec = _state["samples"].get("indoor_temp_c")
+    ar = f"{rec['value']:.1f}" if rec else "-"
     return render(TUNE_T, active="styrning", i=i,
+                  ar=ar, bor=a["setpoint_c"],
+                  auto_on=(a.get("enabled") == "on"),
+                  learn_table=Markup(bands_and_status()),
+                  inject=_state["inject_c"], influence=_state["influence_c"],
+                  spark=Markup(spark_svg()),
                   sel="selected" if i["mode"] == "shadow" else "",
                   sel2="selected" if i["mode"] == "active" else "",
                   p1="selected" if CONFIG["publish"]["inject"] == "on" else "",
@@ -1804,7 +1913,7 @@ async def tune_post(request: Request):
         _mqtt_rebuild.set()   # oppublicera discovery: ny horisont i namnen
     CONFIG["publish"]["inject"] = "off" if f.get("pub") == "off" else "on"
     save_config(CONFIG)
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/tuning", status_code=303)
 
 
 @app.post("/offset")
@@ -1835,7 +1944,7 @@ async def setpoint_post(request: Request):
             log(f"börvärde = {v} C (webben)")
     except (TypeError, ValueError):
         pass
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/tuning", status_code=303)
 
 
 @app.post("/auto")
@@ -1845,7 +1954,7 @@ async def auto_post():
         "off" if CONFIG["auto"].get("enabled") == "on" else "on")
     save_config(CONFIG)
     log(f"självlärande reglering: {CONFIG['auto']['enabled'].upper()}")
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/tuning", status_code=303)
 
 
 @app.get("/healthz")
