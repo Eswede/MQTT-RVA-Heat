@@ -899,10 +899,66 @@ def test_webapp_dashboard_mobile_v020():
     assert "/static/hero.svg" in html                     # hero-bakgrund
     assert 'id="v-ar"' in html and 'id="v-ute"' in html   # live-hooks
     assert "Innegivare" in html and "Utomhus" in html
-    assert "Ställ in temperatur" in html
+    assert "/static/app.js" in html                       # tyst pollning
+    # v0.21: Hem är ren lägesrapport - inga formulär kvar på förstasidan
+    assert "Ställ in temperatur" not in html
+    assert 'action="/setpoint"' not in html
+    assert 'action="/offset"' not in html
+    assert 'action="/auto"' not in html
+    assert "Bör-värde" in html and "Ändra i Styrning" in html
+
+
+def test_webapp_tuning_page_v021():
+    # v0.21: Styrning-sidan = alla kontroller; gain-rutorna MASTE synas
+    # (v0.20-buggen: tabell med white-space:nowrap knuffade inputs utanför
+    # mobilskärmen). Nu: kort med fullbredds-inputs.
+    app.CONFIG["mqtt"]["host"] = "broker.test"
+    html = app.tune_get().content
+    assert "Injektionsparametrar" in html
+    for name in ("offset_c", "pre_gain", "pre_hours",
+                 "koldfaktor_gain", "solar_gain"):
+        assert f'<input name="{name}"' in html, name
+    assert '<select name="mode"' in html
+    # är/bör-kontrollerna flyttade hit från Hem
+    assert "Rumstemperatur" in html
     for v in ("22.5", "23.0", "23.5"):                   # snabbknappar
         assert f'value="{v}"' in html
-    assert "/static/app.js" in html                       # tyst pollning
+    assert 'action="/auto"' in html and 'action="/setpoint"' in html
+
+
+def test_webapp_new_roles_v021():
+    for role in ("fjv_energy_kwh", "fjv_volume_m3", "fjv_tempdiff_k",
+                 "kamin_on"):
+        assert role in app.ROLES, role
+        assert role in app.CONFIG["topics"]            # backfill via merge
+
+
+def test_energy_hour_delta_v021():
+    # tim-delta av ackumulerad energi: normal stegning, hopp över nollställning
+    now = time.time()
+    app._state["energy_hour"] = None
+    app._state["samples"]["fjv_energy_kwh"] = {
+        "ts": now, "value": 1000.0, "topic": "fjv/kamstrup/values|energy"}
+    app.log_energy_hour()                               # sätter start
+    assert app._state["energy_hour"]["start"] == 1000.0
+    app._state["samples"]["fjv_energy_kwh"]["value"] = 1003.5
+    app.log_energy_hour()                              # samma timme: inget
+    rows = app.read_series("fjv_energy_h_kwh", 3600)
+    assert rows == []
+    # nästa timme (forcerad timgräns): ny timnyckel
+    app._state["energy_hour"]["hour"] -= 1
+    app.log_energy_hour()
+    rows = app.read_series("fjv_energy_h_kwh", 3600)
+    assert rows and abs(rows[-1][1] - 3.5) < 0.01
+    # räknarnollställning: inget negativt delta loggas
+    before = len(app.read_series("fjv_energy_h_kwh", 7200))
+    app._state["samples"]["fjv_energy_kwh"]["value"] = 2.0
+    app._state["energy_hour"]["hour"] -= 1
+    app.log_energy_hour()
+    after = len(app.read_series("fjv_energy_h_kwh", 7200))
+    assert after == before
+    app._state["samples"].pop("fjv_energy_kwh", None)
+    app._state["energy_hour"] = None
 
 
 def test_webapp_static_files_v020():
