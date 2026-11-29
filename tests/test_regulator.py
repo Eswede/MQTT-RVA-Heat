@@ -927,37 +927,38 @@ def test_webapp_tuning_page_v021():
 
 
 def test_webapp_new_roles_v021():
-    for role in ("fjv_energy_kwh", "fjv_volume_m3", "fjv_tempdiff_k",
+    for role in ("fjv_energy_mwh", "fjv_volume_m3", "fjv_tempdiff_k",
                  "kamin_on"):
         assert role in app.ROLES, role
         assert role in app.CONFIG["topics"]            # backfill via merge
 
 
 def test_energy_hour_delta_v021():
-    # tim-delta av ackumulerad energi: normal stegning, hopp över nollställning
+    # tim-delta av ackumulerad energi i MWh -> loggas som kWh:
+    # normal stegning, hopp över nollställning, 1 kWh-upplösning (3 decimaler)
     now = time.time()
     app._state["energy_hour"] = None
-    app._state["samples"]["fjv_energy_kwh"] = {
-        "ts": now, "value": 1000.0, "topic": "fjv/kamstrup/values|energy"}
+    app._state["samples"]["fjv_energy_mwh"] = {
+        "ts": now, "value": 123.456, "topic": "fjv/kamstrup/values|energy"}
     app.log_energy_hour()                               # sätter start
-    assert app._state["energy_hour"]["start"] == 1000.0
-    app._state["samples"]["fjv_energy_kwh"]["value"] = 1003.5
+    assert app._state["energy_hour"]["start"] == 123.456
+    app._state["samples"]["fjv_energy_mwh"]["value"] = 123.4595  # +3,5 kWh
     app.log_energy_hour()                              # samma timme: inget
     rows = app.read_series("fjv_energy_h_kwh", 3600)
     assert rows == []
-    # nästa timme (forcerad timgräns): ny timnyckel
+    # nästa timme (forcerad timgräns): ny timnyckel, MWh -> kWh
     app._state["energy_hour"]["hour"] -= 1
     app.log_energy_hour()
     rows = app.read_series("fjv_energy_h_kwh", 3600)
-    assert rows and abs(rows[-1][1] - 3.5) < 0.01
+    assert rows and abs(rows[-1][1] - 3.5) < 0.01, rows
     # räknarnollställning: inget negativt delta loggas
     before = len(app.read_series("fjv_energy_h_kwh", 7200))
-    app._state["samples"]["fjv_energy_kwh"]["value"] = 2.0
+    app._state["samples"]["fjv_energy_mwh"]["value"] = 0.002
     app._state["energy_hour"]["hour"] -= 1
     app.log_energy_hour()
     after = len(app.read_series("fjv_energy_h_kwh", 7200))
     assert after == before
-    app._state["samples"].pop("fjv_energy_kwh", None)
+    app._state["samples"].pop("fjv_energy_mwh", None)
     app._state["energy_hour"] = None
 
 
