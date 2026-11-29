@@ -19,7 +19,8 @@ mqtt:
     - name: "FJV energi (ackumulerad)"
       unique_id: fjv_energy_total
       state_topic: "fjv/kamstrup/values"
-      value_template: "{{ value_json.energy }}"
+      # Kamstrup-fältet är i MWh (123.456): konvertera till kWh i mallen
+      value_template: "{{ (value_json.energy * 1000) | round(3) }}"
       unit_of_measurement: "kWh"
       device_class: energy
       state_class: total_increasing
@@ -41,7 +42,7 @@ utility_meter:
     cycle: monthly
 
 # OBS: Erik Tune loggar även tim-delta (fjv_energy_h_kwh) i sin egen sqlite om
-# rollen fjv_energy_kwh kopplas till "fjv/kamstrup/values|energy" i
+# rollen fjv_energy_mwh kopplas till "fjv/kamstrup/values|energy" i
 # Topicutforskaren - HA-sensorn ovan är för grafer/dygnssummor.
 
 # --- 2. Kamin-eventlogg (viktigast för marsregressionens sol/vind-filter) -
