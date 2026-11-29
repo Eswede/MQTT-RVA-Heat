@@ -1,0 +1,102 @@
+# ---------------------------------------------------------------------------
+# Erik Tune - HA-tillägg för vinterns datainsamling (v0.21, 2026-11-29)
+#
+# Innehåll:
+#   1. FJV-energi (kWh) från Kamstrup-MQTT + dygnsmätare
+#   2. Kamin-knapp (input_boolean) som publicerar 1/0 på MQTT
+#      -> bind rollen "kamin_on" i Erik Tunes Topicutforskaren
+#   3. Larm om Erik Tune-tjänsten dör (heartbeat/LWT) - HA ska INTE tysta
+#      datainsamlingen en hel vinter utan att någon märker det
+#
+# Lägg in relevanta delar i configuration.yaml (eller paket-fil) och starta
+# om HA. Ngenic-bronens larm bygger du på samma mönster (dess heartbeat-topic
+# står i bronens README).
+# ---------------------------------------------------------------------------
+
+# --- 1. FJV-energi: mätarens egna kWh-räknare, ingen integration ----------
+mqtt:
+  sensor:
+    - name: "FJV energi (ackumulerad)"
+      unique_id: fjv_energy_total
+      state_topic: "fjv/kamstrup/values"
+      value_template: "{{ value_json.energy }}"
+      unit_of_measurement: "kWh"
+      device_class: energy
+      state_class: total_increasing
+      availability:
+        - topic: "erik-tune/heartbeat"
+          payload_available: "online"
+          payload_not_available: "offline"
+
+# utility_meter tar ut delta per dygn/månad (state_class total_increasing
+# hanterar ev. räknarnollställning automatiskt i HA-statistiken)
+utility_meter:
+  fjv_energy_daily:
+    source: sensor.fjv_energi_ackumulerad
+    name: "FJV energi per dygn"
+    cycle: daily
+  fjv_energy_monthly:
+    source: sensor.fjv_energi_ackumulerad
+    name: "FJV energi per månad"
+    cycle: monthly
+
+# OBS: Erik Tune loggar även tim-delta (fjv_energy_h_kwh) i sin egen sqlite om
+# rollen fjv_energy_kwh kopplas till "fjv/kamstrup/values|energy" i
+# Topicutforskaren - HA-sensorn ovan är för grafer/dygnssummor.
+
+# --- 2. Kamin-eventlogg (viktigast för marsregressionens sol/vind-filter) -
+input_boolean:
+  erik_kamin:
+    name: "Kamin"
+
+# Publicera knappens läge till en topic som Erik Tune prenumererar på.
+# Efter restart av HA: slå på/av en gång så topic blir retained.
+automation:
+  - id: erik_kamin_pub_on
+    alias: "Kamin: publicera PÅ"
+    trigger:
+      platform: state
+      entity_id: input_boolean.erik_kamin
+      to: "on"
+    action:
+      - service: mqtt.publish
+        data:
+          topic: "erik/kamin"
+          payload: "1"
+          retain: true
+  - id: erik_kamin_pub_off
+    alias: "Kamin: publicera AV"
+    trigger:
+      platform: state
+      entity_id: input_boolean.erik_kamin
+      to: "off"
+    action:
+      - service: mqtt.publish
+        data:
+          topic: "erik/kamin"
+          payload: "0"
+          retain: true
+# Sedan: Erik Tune -> Topics -> sök "erik/kamin" -> roll "kamin_on" -> Använd.
+
+# --- 3. Larm: Erik Tune-tjänsten (LWT) ------------------------------------
+  - id: erik_tune_larm
+    alias: "Larm: Erik Tune offline"
+    trigger:
+      platform: state
+      entity_id: binary_sensor.erik_tune_heartbeat
+      to: "offline"
+      for:
+        minutes: 10
+    action:
+      - service: notify.notify
+        data:
+          message: "Erik Tune har inte hört av sig på 10 min - kolla containern!"
+          title: "Erik Tune"
+
+binary_sensor:
+  - platform: mqtt
+    name: "Erik Tune heartbeat"
+    unique_id: erik_tune_heartbeat
+    state_topic: "erik-tune/heartbeat"
+    payload_on: "online"
+    payload_off: "offline"
