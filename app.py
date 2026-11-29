@@ -144,7 +144,7 @@ ROLES = {
     "fjv_flow_lh":       "Fjärrvärme-flöde (l/h)",
     "fjv_power_kw":      "Fjärrvärme-effekt (kW)",
     "tapwater_flow_m3h": "Tappvatten-flöde (m3/h)",
-    "fjv_energy_kwh":    "Fjärrvärme-energi, ACKUMULERAD räknare (kWh; Kamstrup 'energy'. Bind som 'fjv/kamstrup/values|energy')",
+    "fjv_energy_mwh":    "Fjärrvärme-energi, ACKUMULERAD räknare i MWh (Kamstrup 'energy', format 123.456 = 1 kWh upplösning. Bind som 'fjv/kamstrup/values|energy'; tim-delta loggas som kWh)",
     "fjv_volume_m3":     "Fjärrvärme-volym, ACKUMULERAD räknare (m3; Kamstrup 'volume')",
     "fjv_tempdiff_k":    "Kamstrup tempDiff (mätarens egna delta-T, K)",
     "kamin_on":          "Kamin på/av (1/0) - valfri händellogg, filtrerar marsregressionen",
@@ -723,14 +723,16 @@ def get_sample(role):
 
 
 def log_energy_hour():
-    """Tim-delta av den ACKUMULERADE fjv-energin (Kamstrup 'energy', kWh).
+    """Tim-delta av den ACKUMULERADE fjv-energin (Kamstrup 'energy', MWh).
 
     Mätarens räknare är sanningen: inga integrationsfel som vid
     effektsampling, och differensen per timme är marsregressionens
-    renaste beroendevariabel. Räknarbyte/nollställning (val < start)
-    loggar inget Tim-delta, bara en rad i loggen."""
+    renaste beroendevariabel. Fältet kommer i MWh (123.456 = 1 kWh
+    upplösning): tim-deltat konverteras och loggas som kWh i
+    'fjv_energy_h_kwh'. Räknarbyte/nollställning (val < start) loggar
+    inget Tim-delta, bara en rad i loggen."""
     with _lock:
-        rec = _state["samples"].get("fjv_energy_kwh")
+        rec = _state["samples"].get("fjv_energy_mwh")
         e_hour = _state.get("energy_hour") or {}
     if not rec or time.time() - rec["ts"] > 7200:
         return
@@ -742,12 +744,12 @@ def log_energy_hour():
         return
     if hour == e_hour["hour"]:
         return
-    delta = val - e_hour["start"]
-    if delta >= 0:
-        log_sample("fjv_energy_h_kwh", round(delta, 3))
+    delta_kwh = (val - e_hour["start"]) * 1000.0   # MWh -> kWh
+    if delta_kwh >= 0:
+        log_sample("fjv_energy_h_kwh", round(delta_kwh, 3))
     else:
         log_change("energy_reset",
-                   f"fjv-energiräknare minskade ({e_hour['start']} -> {val} kWh): "
+                   f"fjv-energiräknare minskade ({e_hour['start']} -> {val} MWh): "
                    "nollställd/utbytt, tim-delta hoppas över")
     with _lock:
         _state["energy_hour"] = {"hour": hour, "start": val}
