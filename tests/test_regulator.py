@@ -871,8 +871,12 @@ def test_discovery_includes_givare_v019():
         assert c["state_topic"] == topic
         assert c["device_class"] == "temperature" and c["unit_of_measurement"] == "°C"
         assert c["device"]["identifiers"] == ["erik-tune"]
-    # hela upplagan: 13 sensorer + 2 number-sliders
-    assert len(cfgs) == 13
+    # hela upplagan: 14 sensorer (13 + Nästa mål, v0.23) + 2 number-sliders
+    assert len(cfgs) == 14
+    # v0.23: Nästa mål plockar målet ur JSON-payloaden + allt som attribut
+    c = cfgs["homeassistant/sensor/erik_tune_next_target_c/config"]
+    assert c["value_template"] == "{{ value_json.target_c }}"
+    assert c["json_attributes_topic"] == "erik-tune/next_target/json"
     assert sum(1 for t, _ in PUBLISHED
                if t.startswith("homeassistant/number/")) == 2
 
@@ -983,6 +987,231 @@ def test_webapp_api_state_v020():
         assert k in d, k
     assert d["bor"] == app.CONFIG["auto"]["setpoint_c"]
     assert d["mode"] == app.CONFIG["injector"]["mode"]
+
+
+# ---------------------------------------------------------------------------
+# v0.22 (efter 12°-testet 1/12): shadow-frys, settle-frys, flödesgaterad
+# nätfelsvakt, delad tapp-backup
+# ---------------------------------------------------------------------------
+
+def test_bias_frozen_in_shadow_v022():
+    # Nattens artefakt 1/12: i shadow kan ET aldrig stänga rumsfelet (Ngenic
+    # styr) - bias fick inte ticka +0,02/15 min monotont bara för att rummet
+    # låg under mål. p_bal lär vidare: balanseffekten är en husegenskap.
+    a = _auto(setpoint_c=23.0)
+    now = time.time()
+    hist = [(now - 1700, 22.0), (now - 60, 22.0)]
+    reg, dirty = app.auto_regulate(a, (now, 22.0), hist, -5.0, None, None,
+                                   now, 0, mode="shadow")
+    assert reg["learned"] is False and reg["frozen"] == "shadow"
+    assert reg["would_learn"] is True          # utan frysen HADE den lärt
+    assert dirty is False and a["bands"] == {}
+    # samma läge i active: lär som vanligt
+    a2 = _auto(setpoint_c=23.0)
+    reg2, dirty2 = app.auto_regulate(a2, (now, 22.0), hist, -5.0, None, None,
+                                     now, 0, mode="active")
+    assert reg2["learned"] is True and a2["bands"]["-5"] == 0.05
+    # learn_in_shadow="on" = avstängd frys (reserverat för framtida K-upp)
+    a3 = _auto(setpoint_c=23.0, learn_in_shadow="on")
+    reg3, _ = app.auto_regulate(a3, (now, 22.0), hist, -5.0, None, None,
+                               now, 0, mode="shadow")
+    assert reg3["learned"] is True
+    # p_bal lär vidare i shadow (husegenskap, oav vem som styr)
+    a4 = _auto(setpoint_c=21.5)
+    reg4, d4 = app.auto_regulate(a4, (now, 21.4), [], -5.0, 6.5, None, now, 0,
+                                mode="shadow")
+    assert reg4["hold"] is True and a4["p_bal"]["-5"] == 3.62 and d4 is True
+
+
+def test_settle_freeze_after_setpoint_change_v022():
+    # 1/12 11:50: fel +0,40 mitt i återhämtningen (12 -> 23 kl 11:05) lärde
+    # bias +0,02 på en transient. Inom settle_s efter börvärdesbyte: is.
+    a = _auto(setpoint_c=23.0)
+    now = time.time()
+    hist = [(now - 1700, 22.6), (now - 60, 22.6)]
+    reg, dirty = app.auto_regulate(a, (now, 22.6), hist, -5.0, None, None,
+                                   now, 0, mode="active",
+                                   setpoint_age_s=45 * 60)
+    assert reg["learned"] is False and reg["frozen"] == "settle"
+    assert dirty is False and a["bands"] == {}
+    # efter settle_s (2 h): transienten urlöpt, lärandet påslaget igen
+    reg2, dirty2 = app.auto_regulate(a, (now, 22.6), hist, -5.0, None, None,
+                                     now, 0, mode="active",
+                                     setpoint_age_s=7200 + 60)
+    assert reg2["learned"] is True and a["bands"]["-5"] == 0.02
+    assert dirty2 is True
+    # setpoint_age okänd (None, t.ex. start utan setpoint_ts): ingen frys
+    a5 = _auto(setpoint_c=23.0)
+    reg5, _ = app.auto_regulate(a5, (now, 22.6), hist, -5.0, None, None,
+                                now, 0, mode="active", setpoint_age_s=None)
+    assert reg5["learned"] is True and reg5["frozen"] is None
+
+
+def test_netfault_requires_flow_v022():
+    # 12°-testet 1/12 10:46: T1 67,4 -> 38,2 C var EGEN ventilstängning
+    # (stagnationskylning vid givaren), inget nätfel. Med flöde under
+    # netfault_flow_lh fär vakten alltså inte trigga.
+    a = _auto(setpoint_c=21.5)
+    now = time.time()
+    t1 = [(now - 3300 + 300 * i, 67.4) for i in range(10)] + [(now, 38.2)]
+    reg, _ = app.auto_regulate(a, (now, 21.0), [], -5.0, 5.0, 0.0, now, 0,
+                               tapflow=0.0, t1_hist=t1)
+    assert reg["net_hold"] is False and reg["t1_dip"] is None
+    # samma T1-dipp VID normalt flöde: nätfel (Borlänge 26/11-klass)
+    a2 = _auto(setpoint_c=21.5)
+    reg2, _ = app.auto_regulate(a2, (now, 21.0), [], -5.0, 5.0, 110.0, now,
+                                0, tapflow=0.0, t1_hist=t1)
+    assert reg2["net_hold"] is True and reg2["t1_dip"] == 29.2
+    # flöde okänt (None): gamla beteendet - vakten triggar
+    a3 = _auto(setpoint_c=21.5)
+    reg3, _ = app.auto_regulate(a3, (now, 21.0), [], -5.0, 5.0, None, now, 0,
+                                tapflow=0.0, t1_hist=t1)
+    assert reg3["net_hold"] is True
+
+
+def test_tap_backup_split_v022():
+    # 1/12 12:00-12:09: radiatoråterhämtning 8,3-10 kW / 219-237 l/h med
+    # tappmätaren färsk på 0.0 loggades som tio tappstopp. Med färsk mätare
+    # på 0 krävs nu power_backup_kw (12 kW) för att gatera.
+    a = _auto(setpoint_c=21.5)
+    now = time.time()
+    reg, _ = app.auto_regulate(a, (now, 21.0), [], -5.0, 9.5, 233.0, now, 0,
+                               tapflow=0.0)
+    assert reg["pw_tap"] is False          # återhämtning, ej tapp
+    # värmareladdning (1/12 07:30: 14,5 kW / 483 l/h vid mätare 0.0) gaterar
+    reg2, _ = app.auto_regulate(_auto(setpoint_c=21.5), (now, 21.0), [],
+                                -5.0, 14.5, 483.0, now, 0, tapflow=0.0)
+    assert reg2["pw_tap"] is True
+    # mätare okänd: gamla 8 kW-backuppen gäller oförändrad (v0.19)
+    reg3, _ = app.auto_regulate(_auto(setpoint_c=21.5), (now, 21.4), [],
+                                -5.0, 9.0, 340.0, now, 0)
+    assert reg3["pw_tap"] is True
+
+
+# ---------------------------------------------------------------------------
+# v0.23 (eco-läge): next_target-schema, optimal start, fallback, K_upp
+# ---------------------------------------------------------------------------
+
+def test_parse_next_target_validation_v023():
+    # giltigt dagligt schema + engång
+    assert app._parse_next_target('{"target_c": 23, "at": "05:30"}') == \
+        {"target_c": 23.0, "at": "05:30"}
+    d = app._parse_next_target('{"target_c": 21.5, "deadline": "2026-12-24T05:30"}')
+    assert d == {"target_c": 21.5, "deadline": "2026-12-24T05:30"}
+    # felaktiga: mål utanför 5-30, ogiltigt tidslag, ingen tid, skräp
+    assert app._parse_next_target('{"target_c": 35, "at": "05:30"}') is None
+    assert app._parse_next_target('{"target_c": 3, "at": "05:30"}') is None
+    assert app._parse_next_target('{"target_c": 23, "at": "25:30"}') is None
+    assert app._parse_next_target('{"target_c": 23, "at": "5:61"}') is None
+    assert app._parse_next_target('{"target_c": 23}') is None
+    assert app._parse_next_target('inget json') is None
+    assert app._parse_next_target('{"target_c": "abc", "at": "05:30"}') is None
+    # normalisering: "5:5" är inget giltigt tidslag, "05:05" är det
+    assert app._parse_next_target('{"target_c": 23, "at": "5:05"}') == \
+        {"target_c": 23.0, "at": "05:05"}
+
+
+def test_next_deadline_daily_and_oneshot_v023():
+    tz = "Europe/Stockholm"
+    now = time.time()
+    # daglig "at": nästa förekomst, imorgon om den redan passerat idag
+    ts, one = app._next_deadline_ts({"target_c": 23.0, "at": "05:30"}, tz, now)
+    assert ts is not None and one is False
+    assert now < ts <= now + 86400 + 120
+    # engång i framtiden: tolkas i konfigurerad tidszon
+    fut = datetime.now(ZoneInfo(tz)) + timedelta(days=1)
+    spec = {"target_c": 23.0,
+            "deadline": fut.strftime("%Y-%m-%dT%H:%M")}
+    ts2, one2 = app._next_deadline_ts(spec, tz, now)
+    assert one2 is True and abs(ts2 - fut.timestamp()) < 60
+    # engång i förfluten tid: ts i dåtiden (fallback-logiken avgör)
+    past = datetime.now(ZoneInfo(tz)) - timedelta(hours=1)
+    spec3 = {"target_c": 23.0,
+             "deadline": past.strftime("%Y-%m-%dT%H:%M")}
+    ts3, one3 = app._next_deadline_ts(spec3, tz, now)
+    assert one3 is True and ts3 < now
+    # inget schema
+    assert app._next_deadline_ts(None, tz, now) == (None, False)
+    assert app._next_deadline_ts({"target_c": 23.0}, tz, now) == (None, False)
+
+
+def test_k_upp_interpolation_v023():
+    a = {"k_upp": {"5": 0.7, "0": 0.6, "-5": 0.5}}
+    assert abs(app._k_upp_for(a, 5.0) - 0.7) < 1e-9     # bandkant
+    assert abs(app._k_upp_for(a, 10.0) - 0.7) < 1e-9    # varmare: varmaste
+    assert abs(app._k_upp_for(a, 2.5) - 0.65) < 1e-9    # mittemellan
+    assert abs(app._k_upp_for(a, -10.0) - 0.5) < 1e-9   # kallare: kallaste
+    assert app._k_upp_for({}, 0.0) == 0.5               # tom tabell: default
+    assert abs(app._k_upp_for(a, "0") - 0.6) < 1e-9     # sträng-band ok
+
+
+def test_evaluate_optimal_start_v023():
+    # frö ur 12°-testet: rum 22,3 -> mål 23 vid köldfaktor +5 => k_upp 0,7
+    # => eta = 0,7 K / 0,7 K/h + 15 min marginal = 75 min
+    a = {"k_upp": {"5": 0.7, "0": 0.6, "-5": 0.5, "-10": 0.4,
+                   "-15": 0.35, "-20": 0.3},
+         "prewarm_margin_s": 900, "fallback_grace_s": 7200}
+    tz = "Europe/Stockholm"
+    now = time.time()
+    fut = lambda mins: (datetime.now(ZoneInfo(tz)) +
+                        timedelta(minutes=mins)).strftime("%Y-%m-%dT%H:%M")
+    # deadline 3 h borta > eta 75 min => avvakta
+    act, ts, eta = app.evaluate_next_target(
+        a, {"target_c": 23.0, "deadline": fut(180)}, 5.0, 22.3, now, tz)
+    assert act == "none" and abs(eta - 4500) < 60
+    # deadline 1 h borta < eta 75 min => optimal start NU
+    act2, _, eta2 = app.evaluate_next_target(
+        a, {"target_c": 23.0, "deadline": fut(60)}, 5.0, 22.3, now, tz)
+    assert act2 == "switch"
+    # rummet redan på mål: eta = bara marginalen (15 min); deadline 30 min
+    # borta => avvakta; deadline 10 min borta => byte
+    act3, _, eta3 = app.evaluate_next_target(
+        a, {"target_c": 23.0, "deadline": fut(30)}, 5.0, 23.0, now, tz)
+    assert act3 == "none" and eta3 == 900
+    act4, _, _ = app.evaluate_next_target(
+        a, {"target_c": 23.0, "deadline": fut(10)}, 5.0, 23.0, now, tz)
+    assert act4 == "switch"
+    # rum okänt => eta = marginalen, byte senast vid deadlinen
+    act5, _, eta5 = app.evaluate_next_target(
+        a, {"target_c": 23.0, "deadline": fut(10)}, 5.0, None, now, tz)
+    assert act5 == "switch" and eta5 == 900
+    # engångs-deadline passerad + grace => varm fallback
+    act6, ts6, eta6 = app.evaluate_next_target(
+        a, {"target_c": 23.0, "deadline": fut(-180)}, 5.0, 22.3, now, tz)
+    assert act6 == "fallback" and eta6 is None
+    # ogiltigt schema => tyst släpp
+    act7, _, _ = app.evaluate_next_target(a, {"target_c": 23.0}, 5.0,
+                                          22.3, now, tz)
+    assert act7 == "drop"
+
+
+def test_handle_cmd_next_target_v023():
+    # schemalagt byte: setpoint RENSAR schemat, next_target sätter det igen
+    app.CONFIG["auto"]["setpoint_c"] = 23.0
+    app.CONFIG["auto"]["next_target"] = {"target_c": 23.0, "at": "05:30"}
+    app.handle_cmd(app.client, types.SimpleNamespace(
+        topic="erik-tune/cmd/setpoint", payload=b"19.0"))
+    assert app.CONFIG["auto"]["setpoint_c"] == 19.0
+    assert app.CONFIG["auto"]["next_target"] is None   # manuellt vinner
+    assert app.CONFIG["auto"].get("setpoint_ts") is not None
+    app.handle_cmd(app.client, types.SimpleNamespace(
+        topic="erik-tune/cmd/next_target",
+        payload=b'{"target_c": 23.0, "at": "05:30"}'))
+    assert app.CONFIG["auto"]["next_target"] == \
+        {"target_c": 23.0, "at": "05:30"}
+    # ogiltig next_target ändrar inget
+    app.handle_cmd(app.client, types.SimpleNamespace(
+        topic="erik-tune/cmd/next_target", payload=b'{"target_c": 99}'))
+    assert app.CONFIG["auto"]["next_target"] == \
+        {"target_c": 23.0, "at": "05:30"}
+    # samma setpoint igen (ET redan växlat internt): schemat består
+    app.CONFIG["auto"]["setpoint_c"] = 23.0
+    app.handle_cmd(app.client, types.SimpleNamespace(
+        topic="erik-tune/cmd/setpoint", payload=b"23.0"))
+    assert app.CONFIG["auto"]["next_target"] == \
+        {"target_c": 23.0, "at": "05:30"}
+    # städning åt nästa test
+    app.CONFIG["auto"]["next_target"] = None
 
 
 # ---------------------------------------------------------------------------
