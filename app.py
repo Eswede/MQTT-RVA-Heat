@@ -83,16 +83,64 @@ v0.20 (28/11 2026, webbgränssnitt i Ngenic Tune-stil efter Eriks skärmbildar):
   uppdaterar hero/chips på plats; 30-s-meta-refresh borta (ingen blink).
 - Static delivereras av /static/{namn} (path-traversal-skyddad, vitlistade
   filändelser). Fortfarande: ingen inloggning, LAN-internt, aldrig portforw.
+
+v0.22 (1/12 2026, efter 12°-testet: shadow-artefakt + två falska vakter):
+- BIAS-LÄRANDE FRYSES I SHADOW (learn_in_shadow, default "off"): i shadow
+  kan ET aldrig stänga rumsfelet (Ngenic styr) - bias tickade +0,02/15 min
+  monotont när rummet låg under mål (natten 1/12: +0,12 -> +0,34, band -15
+  nått +1,04 tidigare). p_bal lär vidare: balanseffekten per band är en
+  husegenskap, oberoende av vem som styr.
+- SETTLE-FRYS EFTER BÖRVÄRDESBYTE (settle_s, default 2 h): felet efter ett
+  målbyte är en transient (återhämtning), inte bias-brist (1/12 11:50:
+  fel +0,40 -> bias +0,02 mitt i återhämtningen 12 -> 23). Gäller även
+  HA-lägespaketets natt-/jobbbyten: bias lär bara i kvasi-jämvikt.
+- NÄTFELSVAKTEN KRÄVER FLÖDE (netfault_flow_lh, 20 l/h): med EGEN ventil
+  stängd kyler stagnerande vatten vid T1-givaren och T1 kollapsar (1/12
+  10:46: 67,4 -> 38,2 C klassades felaktigt som fjv-nätfel). Borlänge-
+  felet 26/11 (74 -> 66,5 vid normalt flöde) triggar vidare.
+- TAPPSTOPP-BACKUP DELAD (power_backup_kw, 12 kW): färsk tappmätare som
+  säger 0.0 + effekt under 12 kW = radiatorlast, inte tapp (1/12
+  12:00-12:09: återhämtning 8,3-10 kW / 219-237 l/h loggades som tio
+  "tappstopp"-rader). power_skip_kw (8 kW) gäller bara när tappflödet
+  är okänt (mätare borta). Värmare-laddning (1/12 07:30: 14,5 kW / 483
+  l/h vid mätare 0.0) gaterar fortfarande.
+
+v0.23 (1/12 2026, eco-läge: schema i ET, optimal start, felsäker fallback):
+- CMD/NEXT_TARGET - HA SKICKAR AVSIKT, INTE UTFÖRANDE: vid schemalagda
+  byten sänder HA BÅDE cmd/setpoint (aktuellt mål) OCH cmd/next_target:
+  JSON {"target_c": 23.0, "at": "05:30"} = dagligen återkommande, eller
+  {"target_c": 23.0, "deadline": "2026-12-24T05:30"} = engång. Enbart
+  cmd/setpoint (manuell slider, "borta") RENSAR schemat: manuellt vinner
+  tills nästa schemalagda byte. Ingen minuts-push från HA längre.
+- OPTIMAL START: ET räknar själv ut när återhämtningen ska börja:
+  eta = max(0, nästa mål - rum) / k_upp[band] + prewarm_margin_s. När
+  nu + eta >= deadline byter ET setpointet internt (settle-klockan från
+  v0.22 slår, reglercentralen + P-led gör jobbet). Ingen puls från HA
+  krävs: återgången från natt-/jobb-eco ÖVERLEVER att HA ligger nere.
+- FELSAKER FALLBACK: engångs-deadline som passerat med mer än
+  fallback_grace_s (2 h) utan nytt mål => schemat släpps och setpointen
+  sätts till fallback_target_c (23 C) + VARM rad i loggen: ett fel ska
+  ge ett varmt hus, aldrig ett kallt. Dagliga "at"-tidslag kan aldrig
+  passera permanent => "borta"/semester utan schema påverkas inte.
+- K_UPP (K/h per köldfaktorband): frö ur 12°-testet 1/12 (0,7 K/h vid
+  köldfaktor +5, avtagande till 0,3 K/h vid -20: överskottseffekten
+  kryper i kyla). Interpoleras mellan band. Lärs inte ännu (v0.24-
+  kandidat) - justera i config när rumsdata finns.
+- MQTT: erik-tune/next_target/json (retain): target_c, at/deadline,
+  eta_s, deadline_iso + discovery-sensor "Erik Tune Nästa mål".
+- KRAV: v0.22 (settle-frysen) - alla schemabyten fryser bias-lärandet
+  i 2 h, så ingen transient matar band-minnet.
 """
 
 import html
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -192,6 +240,19 @@ DEFAULT_CONFIG = {
         "slope_window_s": 2700,     # lutningsfönster på RÅ rumstemp (45 min)
         "learn_slope_max_c_h": 0.3, # |lutning| över => vädring/kamin pausar lärandet
         "netfault_drop_c": 5.0,     # T1-dipp under timmedian => nätfel pausar lärandet
+        # v0.22 (efter 12°-testet 1/12): bias-frys i shadow + settle-frys,
+        # flödesgaterad nätfelsvakt, delad tapp-backup (se changelog ovan).
+        "learn_in_shadow": "off",   # "off" = bias lär inte i shadow (felet kan inte stängas)
+        "settle_s": 7200,           # bias lär inte inom 2 h efter setpoint-byte
+        "netfault_flow_lh": 20.0,    # T1-dipp = nätfel bara vid flöde över detta (stagnation annars)
+        "power_backup_kw": 12.0,     # effekt-backup när tappmätaren är färsk och säger 0.0
+        # v0.23 (eco-läge): schema i ET, optimal start, felsäker fallback
+        "next_target": None,       # {"target_c", "at": "HH:MM"} dagligen | {"target_c", "deadline": ISO} engång
+        "fallback_target_c": 23.0, # passerad engångs-deadline utan nytt mål => detta mål (varmt hus)
+        "fallback_grace_s": 7200,  # ...med högst 2 h försening
+        "prewarm_margin_s": 900,   # 15 min säkerhetsmarginal på eta vid optimal start
+        "k_upp": {"5": 0.7, "0": 0.6, "-5": 0.5, "-10": 0.4, "-15": 0.35,
+                  "-20": 0.3},     # K/h per köldfaktorband (frö ur 12°-testet; lärs i v0.24)
         # Frön från årsdata (5 552 h dec25-nov26, Tin ~21,4 C): matad effekt
         # per köldfaktorband, justerat ~+2,5 C (kold är vindkylt vs ute),
         # inkl varmvatten ~1,2 kW som golv. EMA (0.9/0.1) rätar fröna mot
@@ -423,9 +484,15 @@ def publish_discovery(client):
          "erik-tune/room/ar_c", "°C", "temperature"),
         ("erik_tune_room_bor_c", "Erik Tune Börvärde",
          "erik-tune/room/bor_c", "°C", "temperature"),
+        ("erik_tune_next_target_c", "Erik Tune Nästa mål",
+         "erik-tune/next_target/json", "°C", None),
     ]
     for uid, name, topic, uom, dc in items:
         cfg = json.loads(discovery_cfg(uid, name, topic, uom, dc))
+        if uid == "erik_tune_next_target_c":
+            # v0.23: payloaden är JSON => plocka målet + allt som attribut
+            cfg["value_template"] = "{{ value_json.target_c }}"
+            cfg["json_attributes_topic"] = topic
         if uom is None:  # mode: bara en etikett, ingen enhet
             cfg.pop("unit_of_measurement")
             cfg.pop("state_class", None)
@@ -474,10 +541,32 @@ def handle_cmd(client, msg) -> None:
         try:
             v = round(float(payload), 1)
             if 5 <= v <= 30:
+                old = CONFIG["auto"]["setpoint_c"]
                 CONFIG["auto"]["setpoint_c"] = v
+                if v != old:      # v0.22: settle-klocka för bias-frysen
+                    CONFIG["auto"]["setpoint_ts"] = int(time.time())
+                # v0.23: setpoint UTANföljande next_target = manuellt val
+                # (slider, "borta") => schemat rensas. Schemalagda byten
+                # sänder BÅDE cmd/setpoint och cmd/next_target (i den
+                # ordningen), så dagsschemat överlever.
+                if v != old and CONFIG["auto"].get("next_target"):
+                    CONFIG["auto"]["next_target"] = None
+                    log("MQTT-kommando: setpoint utan next_target -> "
+                        "schemat rensat (manuellt läge vinner)")
                 changed = True
         except ValueError:
             pass
+    elif sub == "next_target":
+        # v0.23: avsikt från HA - mål + klockslag. Ogiltig payload => inget
+        # ändras (föregående schema består).
+        spec = _parse_next_target(payload)
+        if spec is None:
+            log(f"MQTT-kommando: ogiltig next_target ignorerad: "
+                f"{payload[:80]!r}")
+        else:
+            CONFIG["auto"]["next_target"] = spec
+            log(f"MQTT-kommando: next_target {spec}")
+            changed = True
     if changed:
         save_config(CONFIG)
         publish_state(client)
@@ -826,11 +915,18 @@ def _slope_c_h(hist, now, window_s):
     return num / den if den > 1e-9 else 0.0
 
 
-def _t1_netfault(t1_hist, now, drop_c, window_s=3600):
+def _t1_netfault(t1_hist, now, drop_c, window_s=3600, flow_lh=None,
+                 flow_gate_lh=20.0):
     """T1-dipp: senaste T1 ligger mer än drop_c under timmens median (exkl.
     sista värdet) => returnerar dippen i C, annars None. Nätfel i
     fjv-nätet (Borlänge 26/11 kl 05: 74 -> 66,5 C) ska inte läras som
-    husets underskott."""
+    husets underskott.
+    v0.22: bara när primärflödet överstiger flow_gate_lh. Med EGEN ventil
+    stängd/dämpad kyler stagnerande vatten vid givaren och T1 kollapsar
+    (12°-testet 1/12 10:46: 67,4 -> 38,2 C var vårt eget test, inget
+    nätfel). Borlänge-felet 26/11 hade normalt flöde och triggar vidare."""
+    if flow_lh is not None and flow_lh < float(flow_gate_lh):
+        return None          # egen ventil stängd: stagnationskylning, ej nätfel
     pts = [(ts, v) for ts, v in (t1_hist or []) if now - ts <= int(window_s)]
     if len(pts) < 4 or now - pts[0][0] < 1800:
         return None
@@ -840,8 +936,129 @@ def _t1_netfault(t1_hist, now, drop_c, window_s=3600):
     return round(dip, 2) if dip >= float(drop_c) else None
 
 
+# --------------------------------------------------------------------------
+# v0.23: eco-schema - rena funktioner (testbara utan MQTT/DB/loop)
+# --------------------------------------------------------------------------
+
+def _parse_next_target(payload_text):
+    """Validera + normalisera cmd/next_target. Dict eller None.
+    {"target_c": 23.0, "at": "05:30"} = dagligen återkommande;
+    {"target_c": 23.0, "deadline": "2026-12-24T05:30"} = engång.
+    Fel (skräp-JSON, mål utanför 5-30, ogiltigt tidslag) => None,
+    anroparen behåller föregående schema."""
+    try:
+        obj = json.loads(payload_text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    try:
+        tc = float(obj.get("target_c"))
+    except (TypeError, ValueError):
+        return None
+    if not 5.0 <= tc <= 30.0:
+        return None
+    at, dl = obj.get("at"), obj.get("deadline")
+    if at is not None:
+        if not isinstance(at, str) or not re.match(r"^\d{1,2}:\d{2}$", at.strip()):
+            return None
+        h, m = at.strip().split(":")
+        if int(h) > 23 or int(m) > 59:
+            return None
+        return {"target_c": round(tc, 1), "at": f"{int(h):02d}:{int(m):02d}"}
+    if dl is not None:
+        if not isinstance(dl, str):
+            return None
+        try:
+            datetime.fromisoformat(dl.strip())
+        except ValueError:
+            return None
+        return {"target_c": round(tc, 1), "deadline": dl.strip()}
+    return None
+
+
+def _next_deadline_ts(spec, tz_name, now):
+    """Nästa förekomst av schemat som epoch. Returnerar (ts, one_shot):
+    (None, False) = inget/ogiltigt schema; (ts, True) = engång (kan ligga i
+    förfluten tid - fallback-logiken avgör); (ts, False) = daglig "at"-tid,
+    alltid i framtiden (nästa förekomst, imorgon om den passerat idag)."""
+    if not isinstance(spec, dict):
+        return None, False
+    try:
+        tz = ZoneInfo(tz_name or "Europe/Stockholm")
+    except Exception:
+        tz = ZoneInfo("UTC")
+    at = spec.get("at")
+    if at:
+        try:
+            h, m = str(at).split(":")
+            loc = datetime.now(tz)
+            cand = loc.replace(hour=int(h), minute=int(m),
+                               second=0, microsecond=0)
+            if cand <= loc:
+                cand += timedelta(days=1)
+            return cand.timestamp(), False
+        except (ValueError, TypeError):
+            return None, False
+    dl = spec.get("deadline")
+    if dl:
+        try:
+            naive = datetime.fromisoformat(str(dl))
+            if naive.tzinfo is None:
+                naive = naive.replace(tzinfo=tz)
+            return naive.timestamp(), True
+        except ValueError:
+            return None, False
+    return None, False
+
+
+def _k_upp_for(a, kold):
+    """K_upp (K/h) vid en köldfaktor: linjär interpolering i frötabellen
+    a["k_upp". Varmare än tabellen => varmaste bandet, kallare => kallaste
+    (konservativt: längre förvärmning i kyla). Tom tabell => 0.5 K/h."""
+    tab = a.get("k_upp") or {}
+    if not tab:
+        return 0.5
+    pts = sorted((float(k), float(v)) for k, v in tab.items())
+    k = float(kold)
+    if k <= pts[0][0]:
+        return pts[0][1]        # kallare än tabellen: kallaste bandets K/h
+    if k >= pts[-1][0]:
+        return pts[-1][1]      # varmare än tabellen: varmaste bandets K/h
+    for (k0, v0), (k1, v1) in zip(pts, pts[1:]):
+        if k0 <= k <= k1:
+            f = (k - k0) / (k1 - k0) if k1 != k0 else 0.0
+            return v0 + (v1 - v0) * f
+    return pts[-1][1]
+
+
+def evaluate_next_target(a, spec, kold, room_c, now, tz_name):
+    """Beslut för eco-schemat. REN FUNKTION (muterar inget).
+    Returnerar (action, deadline_ts, eta_s):
+      'none'      - avvakta, eta_s = beräknad återhämtning + marginal
+      'switch'    - optimal start NU (eller deadlinen nådd): sätt setpoint
+      'fallback'  - engångs-deadline passerad + grace utan nytt mål: varm
+                    fallback (fallback_target_c) + larm
+      'drop'      - ogiltigt schema i config: släpp tyst
+    eta räknas som max(0, mål - rum) / k_upp[band] + prewarm_margin_s.
+    Rum okänt (None) => eta = marginalen (bytet sker vid deadlinen)."""
+    ts, one_shot = _next_deadline_ts(spec, tz_name, now)
+    if ts is None:
+        return "drop", None, None
+    if one_shot and now > ts + float(a.get("fallback_grace_s", 7200)):
+        return "fallback", ts, None
+    kupp = max(0.05, _k_upp_for(a, kold if kold is not None else 0.0))
+    eta_s = float(a.get("prewarm_margin_s", 900))
+    if room_c is not None:
+        gap = max(0.0, float(spec.get("target_c", 0.0)) - float(room_c))
+        eta_s += gap / kupp * 3600.0
+    if now >= ts or now + eta_s >= ts:
+        return "switch", ts, eta_s
+    return "none", ts, eta_s
+
+
 def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
-                  tapflow=None, t1_hist=None):
+                  tapflow=None, t1_hist=None, mode=None, setpoint_age_s=None):
     """
     REN FUNKTION (testbar utan MQTT/DB): självlärande rumsreglering (är/bör)
     med P-led på felet + lärt bias per köldfaktorband + snabb effekt-innerslinga.
@@ -855,6 +1072,11 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
       tapflow:    tappvattenflöde m3/h (wmbus), färskt eller None: primär
                   tappindikator för DHW-grinden (v0.19)
       t1_hist:    [(ts, value)] RÅ T1-serie senaste timmen, för nätfelsvakten
+      mode:       "shadow"|"active"|None (v0.22): i shadow fryser bias-
+                  lärandet om learn_in_shadow != "on" (felet kan inte stängas)
+      setpoint_age_s: sekunder sedan senaste börvärdesbyte (None = okänt):
+                  inom settle_s fryser även detta bias-lärandet (transienten
+                  efter målbyte är ingen bias-brist)
       now:        epoch-sekunder; last_learn: epoch för senaste lärtillfälle
     Return: (reg, dirty). reg=None => reglering av / inga färska data.
     dirty=True <=> bands/p_bal uppdaterats (då sparar control_loop config).
@@ -898,17 +1120,46 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
     # DHW-gate v0.19: primär indikator är wmbus-tappvattenflödet (läser 0
     # vid ren radiatorlast); backup är fjv-effekten. Primärflödestestet är
     # pensionerat (falska tappstopp i djupkyla 26/11, se changelog).
-    pw_tap = ((tapflow is not None and
-               tapflow > float(a.get("tapflow_skip_m3h", 0.05)))
-              or (pw is not None and pw > float(a.get("power_skip_kw", 8.0))))
+    # v0.22: tappmätaren är primär även för BACKUP-TRÖSKELN. Säger en färsk
+    # mätare 0.0 (ren radiatorlast) krävs power_backup_kw (12 kW, t.ex.
+    # värmareladdning 1/12 07:30: 14,5 kW / 483 l/h) för att gatera -
+    # radiatoråterhämtning (1/12 12:00-12:09: 8,3-10 kW / 219-237 l/h)
+    # loggas alltså inte längre som tappstopp. power_skip_kw (8 kW) gäller
+    # bara när tapflow är okänt (mätare borta/stel).
+    tapflow_on = (tapflow is not None
+                  and tapflow > float(a.get("tapflow_skip_m3h", 0.05)))
+    if tapflow_on:
+        pw_tap = True
+    elif tapflow is None:
+        pw_tap = pw is not None and pw > float(a.get("power_skip_kw", 8.0))
+    else:
+        pw_tap = pw is not None and pw > float(a.get("power_backup_kw", 12.0))
 
     # Händelsevakter v0.19: lär bara i kvasi-jämvikt.
     slope = _slope_c_h(ar_hist, now, int(a.get("slope_window_s", 2700)))
     slope_hold = (slope is not None
                   and abs(slope) > float(a.get("learn_slope_max_c_h", 0.3)))
-    t1_dip = _t1_netfault(t1_hist, now, float(a.get("netfault_drop_c", 5.0)))
+    t1_dip = _t1_netfault(t1_hist, now, float(a.get("netfault_drop_c", 5.0)),
+                          flow_lh=flow_lh,
+                          flow_gate_lh=float(a.get("netfault_flow_lh", 20.0)))
     net_hold = t1_dip is not None
     event_hold = slope_hold or net_hold
+
+    # v0.22: bias-lärande fryses (a) i shadow - felet kan aldrig stängas när
+    # någon annan styr, bias tickade +0,02/15 min monotont (1/12-natten) -
+    # och (b) inom settle_s efter setpoint-byte: felet efter målbyte är en
+    # transient (återhämtning), inte bias-brist (1/12 11:50: fel +0,40 mitt
+    # i återhämtningen). p_bal lär vidare: balanseffekten per band är en
+    # husegenskap, oberoende av vem som styr.
+    shadow_freeze = (mode == "shadow"
+                     and str(a.get("learn_in_shadow", "off")) != "on")
+    settle_hold = (setpoint_age_s is not None
+                   and setpoint_age_s < float(a.get("settle_s", 7200)))
+    bias_hold = shadow_freeze or settle_hold
+    frozen = ("shadow" if shadow_freeze
+              else "settle" if settle_hold else None)
+    due = now - last_learn >= int(a["learn_interval_s"])
+    would_learn = due and not event_hold and not hold
 
     # Innerslinga: effekt (kW) är snabbare än rumstempen (minuter mot
     # timmar). När huset ligger rätt lär vi bandets balanseffekt
@@ -943,11 +1194,12 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                 "learn_ts": last_learn, "hold": True, "pw": pw,
                 "flow_lh": flow_lh, "pw_tap": pw_tap, "tapflow": tapflow,
                 "corr_p": 0.0, "slope": slope, "slope_hold": slope_hold,
-                "t1_dip": t1_dip, "net_hold": net_hold}, dirty  # dödband
+                "t1_dip": t1_dip, "net_hold": net_hold,
+                "frozen": frozen, "would_learn": False}, dirty  # dödband
     corr = max(-mx, min(mx, bias + float(a["k_p"]) * err + corr_p))
     new_bias = bias
     learned = False
-    if now - last_learn >= int(a["learn_interval_s"]) and not event_hold:
+    if due and not event_hold and not bias_hold:
         new_bias = max(-mx, min(mx, bias + float(a["learn_rate"]) * err))
         a["bands"][key] = round(new_bias, 3)
         learned = True
@@ -960,7 +1212,8 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             "pw_tap": pw_tap, "tapflow": tapflow,
             "corr_p": round(corr_p, 2), "slope": slope,
             "slope_hold": slope_hold, "t1_dip": t1_dip,
-            "net_hold": net_hold}, dirty
+            "net_hold": net_hold, "frozen": frozen,
+            "would_learn": would_learn}, dirty
 
 
 
@@ -1023,9 +1276,52 @@ def control_loop():
                            int(a.get("slope_window_s", 2700)))
             ar_hist = read_series("indoor_temp_c", hist_win)
             t1_hist = read_series("t1_c", 3600)
+            # v0.23: eco-schemat körs FÖRE regulatorn (den ska se nya målet)
+            # och före settle-beräkningen (bytet slår själv på klockan).
+            nt = a.get("next_target")
+            nt_ts, nt_eta = None, None
+            if nt:
+                room_now = indoor[1] if indoor else None
+                action, nt_ts, nt_eta = evaluate_next_target(
+                    a, nt, kold, room_now, time.time(),
+                    CONFIG["location"].get("tz"))
+                if action == "switch" and abs(
+                        float(a["setpoint_c"]) - float(nt["target_c"])) > 0.05:
+                    old_sp = a["setpoint_c"]
+                    a["setpoint_c"] = float(nt["target_c"])
+                    a["setpoint_ts"] = int(time.time())
+                    if "deadline" in nt:
+                        a["next_target"] = None   # engång: släppt efter bruk
+                    log(f"schemabyte: setpoint {old_sp} -> {a['setpoint_c']} "
+                        f"(mål {nt.get('target_c')} @ "
+                        f"{nt.get('at') or nt.get('deadline')}, eta "
+                        f"{int((nt_eta or 0) / 60)} min)")
+                    save_config(CONFIG)              # schema + mål består
+                elif action == "fallback":
+                    a["next_target"] = None
+                    fb = float(a.get("fallback_target_c", 23.0))
+                    if float(a["setpoint_c"]) < fb - 0.5:
+                        a["setpoint_c"] = fb
+                        a["setpoint_ts"] = int(time.time())
+                    log("FELSAKER FALLBACK: engångs-deadline passerad utan "
+                        f"nytt mål - schemat släppt, setpoint "
+                        f"{a['setpoint_c']} (fallback_target_c {fb}). "
+                        "Kolla HA/automationen!")
+                    save_config(CONFIG)
+                elif action == "drop":
+                    a["next_target"] = None
+                    log("next_target släppt: ogiltigt schema i config")
+                    save_config(CONFIG)
+            # v0.22: shadow-/settle-frysen behöver veta (a) vilket läge ET
+            # kör i och (b) hur länge sedan börvärdet ändrades (setpoint_ts
+            # sätts i handle_cmd/schemabytet; None = okänt = ingen settle-frys).
+            sp_ts = a.get("setpoint_ts")
+            setpoint_age_s = (time.time() - sp_ts) if sp_ts else None
             reg, dirty = auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh,
                                        time.time(), last_learn,
-                                       tapflow=tapflow, t1_hist=t1_hist)
+                                       tapflow=tapflow, t1_hist=t1_hist,
+                                       mode=CONFIG["injector"].get("mode"),
+                                       setpoint_age_s=setpoint_age_s)
             if reg is not None:
                 with _lock:
                     _state["last_learn"] = reg["learn_ts"]
@@ -1069,9 +1365,23 @@ def control_loop():
                                + f" mer än "
                                f"{a.get('learn_slope_max_c_h', 0.3)} C/h - "
                                "bias och balanseffekt lär inte under händelsen")
+                elif reg.get("frozen") and reg.get("would_learn"):
+                    # v0.22: värdetabilt meddelande per orsak; log_change
+                    # dedupar => EN rad per frysepisode.
+                    if reg["frozen"] == "shadow":
+                        log_change("frozen",
+                                   "inlärning fryst: shadow-läge - bias lär "
+                                   "inte när ET inte styr (felet kan inte "
+                                   "stängas), balanseffekten lär vidare")
+                    else:
+                        log_change("frozen",
+                                   "inlärning fryst: börvärdesbyte för "
+                                   f"mindre än {int(a.get('settle_s', 7200)) // 3600} h "
+                                   "sedan - bias lär inte under "
+                                   "återhämtningstransienten")
                 else:
                     with _log_lock:
-                        for k in ("tap", "net", "slope"):
+                        for k in ("tap", "net", "slope", "frozen"):
                             _log_states.pop(k, None)   # lägena läkta
 
             # v0.19: råa givare ut på MQTT (HA-discovery). ute är temperaturen
@@ -1083,6 +1393,23 @@ def control_loop():
                                retain=True, qos=1)
             if indoor is not None:
                 client.publish("erik-tune/room/temp_c", indoor[1],
+                               retain=True, qos=1)
+            # v0.23: schemat ut på MQTT (discovery-sensor "Erik Tune Nästa
+            # mål"); tomt retained-meddelande töcker sensorn vid inget schema.
+            if a.get("next_target"):
+                ntp = dict(a["next_target"])
+                ntp["eta_s"] = int(nt_eta) if nt_eta is not None else None
+                if nt_ts:
+                    try:
+                        ntp["deadline_iso"] = datetime.fromtimestamp(
+                            nt_ts, ZoneInfo(CONFIG["location"].get(
+                                "tz", "Europe/Stockholm"))).isoformat()
+                    except Exception:
+                        ntp["deadline_iso"] = None
+                client.publish("erik-tune/next_target/json",
+                               json.dumps(ntp), retain=True, qos=1)
+            else:
+                client.publish("erik-tune/next_target/json", "",
                                retain=True, qos=1)
 
             if inject_c is not None and reg is not None:

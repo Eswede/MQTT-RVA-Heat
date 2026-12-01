@@ -56,8 +56,14 @@ fireplace) and district-heating network faults detected as a T1 dip beyond
   "Erik Tune": *Injected Outdoor*, *Influence*, *Köldfaktor* (wind chill now),
   *Köldfaktorprognos* (wind chill at horizon), *Solinstrålning*, *Prognostemp*,
   *Prognosändring*, *Mode*, plus the raw sensors *Utetemperatur*,
-  *Rumstemperatur*, *Rumstemp filtrerad* and *Börvärde* (names in the UI are
-  Swedish)
+  *Rumstemperatur*, *Rumstemp filtrerad*, *Börvärde* and *Nästa mål*
+  (the next scheduled target, v0.23; names in the UI are Swedish)
+- **Eco schedule in the brain, not in HA (v0.23)**: HA sends *intent* (current
+  setpoint + next target with a clock time), Erik Tune owns the execution:
+  optimal start from a learned-per-band heating rate, and a fail-safe warm
+  fallback if a one-shot deadline passes without a new target. The return
+  from a night setback survives HA being down. See *Eco schedule & eco mode*
+  below
 - **Weather from [Open-Meteo](https://open-meteo.com)** (no API key), polled every
   30 minutes: temperature, wind, shortwave radiation, cloud cover
 - **Wind chill (EC apparent temperature) computed internally**, both for now and
@@ -118,11 +124,143 @@ port-forward it and never expose the proxy publicly.
 | `erik-tune/room/temp_c` | float, retain | Raw indoor temp from the configured indoor role |
 | `erik-tune/room/ar_c` | float, retain | Regulator's filtered room temp (30-min mean) |
 | `erik-tune/room/bor_c` | float, retain | The setpoint the regulator aims at |
+| `erik-tune/next_target/json` | JSON, retain | The active eco schedule: `{"target_c": 23.0, "at": "05:30", "eta_s": 4500, "deadline_iso": "..."}`; empty payload = no schedule |
+
+Command topics (from HA, a slider or `mosquitto_pub`; all retained on the Erik Tune side via saved config):
+
+| Topic | Payload | Effect |
+|---|---|---|
+| `erik-tune/cmd/offset` | float | Manual Influence offset (Påverkan) |
+| `erik-tune/cmd/mode` | `shadow` \| `active` | Publication-only marker |
+| `erik-tune/cmd/setpoint` | float 5–30 | **Manual** target room temperature. Clears the schedule (manual wins) unless followed by `cmd/next_target` |
+| `erik-tune/cmd/next_target` | JSON | The scheduled next target. `{"target_c": 23.0, "at": "05:30"}` recurs daily; `{"target_c": 23.0, "deadline": "2026-12-24T05:30"}` is one-shot. Invalid payloads are ignored, the previous schedule stands |
 
 Subscribable roles (configured in the UI): outdoor temperature, indoor
 temperature, heating supply/return (T1/T2), district heating flow (l/h), power
 (kW), tap water flow (m3/h). Any role left empty simply stays unlogged, and if
 the outdoor temperature topic is empty, Open-Meteo's current temperature is used.
+
+## Eco schedule & eco mode (v0.23)
+
+Eco mode is built on one principle: **HA sends intent, Erik Tune owns
+execution and every failure mode.** HA never ramps a setpoint minute by
+minute; it publishes the current target and, at every scheduled transition,
+the next one. Erik Tune then:
+
+1. **Waits** and regulates toward the current setpoint.
+2. **Starts the recovery by itself** (optimal start): when
+   `now + (gap / k_upp + margin) >= deadline` it switches the setpoint to the
+   next target internally. `gap` is the room's distance to the next target,
+   `k_upp` is the house's heating rate (K/h) for the current wind-chill band,
+   `margin` is 15 min. No HA pulse is needed, so **the return from a night
+   setback survives HA being down**.
+3. **Fails warm**: a one-shot deadline that passed more than
+   `fallback_grace_s` (2 h) ago without a new target drops the schedule and
+   sets the setpoint to `fallback_target_c` (23°) with a loud log line. Daily
+   `at`-times can never pass permanently, so "away/vacation without a
+   schedule" is untouched.
+
+### Failure modes
+
+| Failure | Result | Protection |
+|---|---|---|
+| HA dies after "night 19°" | – | ET has `next_target 23@05:30` and recovers alone |
+| HA dies, one-shot deadline passes | warm house | After 2 h grace: setpoint → `fallback_target_c` + log line |
+| Eco with no pending deadline (vacation) | – | No pending deadline = no fallback: the low setpoint stands |
+| MQTT broker / ET restart | – | Retained commands + config persistence restore everything |
+| Invalid value (target 35°, bad JSON, past deadline format) | – | Clipped or ignored; the previous schedule stands |
+| Manual slider / "away" in HA | wins | `cmd/setpoint` alone clears the schedule until the next scheduled transition |
+
+### Home Assistant guide
+
+At every **scheduled** transition, publish the new setpoint **and** the next
+scheduled target, in that order (setpoint first, then next_target; a lone
+setpoint clears the schedule):
+
+```yaml
+automation:
+  # Weekday rhythm: home 05:30 -> job 08:00 -> home 16:30 -> night 23:00
+  - alias: "ET hemma 05:30"
+    trigger: [{ platform: time, at: "05:30:00" }]
+    action:
+      - service: mqtt.publish
+        data: { topic: "erik-tune/cmd/setpoint", payload: "23.0" }
+      - service: mqtt.publish
+        data:
+          topic: "erik-tune/cmd/next_target"
+          payload: '{"target_c": 19.0, "at": "08:00"}'
+
+  - alias: "ET jobb 08:00"
+    trigger: [{ platform: time, at: "08:00:00" }]
+    condition: [{ condition: time, weekday: ["mon","tue","wed","thu","fri"] }]
+    action:
+      - service: mqtt.publish
+        data: { topic: "erik-tune/cmd/setpoint", payload: "19.0" }
+      - service: mqtt.publish
+        data:
+          topic: "erik-tune/cmd/next_target"
+          payload: '{"target_c": 23.0, "at": "16:30"}'
+
+  - alias: "ET natt 23:00"
+    trigger: [{ platform: time, at: "23:00:00" }]
+    action:
+      - service: mqtt.publish
+        data: { topic: "erik-tune/cmd/setpoint", payload: "19.0" }
+      - service: mqtt.publish
+        data:
+          topic: "erik-tune/cmd/next_target"
+          payload: '{"target_c": 23.0, "at": "05:30"}'
+```
+
+For **manual** changes (leaving for a weekend, coming home early) publish
+only `cmd/setpoint` — the schedule clears, the house follows your value
+until the next scheduled transition sends a new pair:
+
+```yaml
+script:
+  et_borta:
+    sequence:
+      - service: mqtt.publish
+        data: { topic: "erik-tune/cmd/setpoint", payload: "19.0" }   # no next_target
+  et_hemma:
+    sequence:
+      - service: mqtt.publish
+        data: { topic: "erik-tune/cmd/setpoint", payload: "23.0" }
+```
+
+The *Erik Tune Nästa mål* sensor (auto-discovered) shows the pending target
+with `eta_s` (estimated recovery time) and `deadline_iso` as attributes —
+useful for a dashboard card and for an alert when a fallback fires.
+
+### Configuration (`auto`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `next_target` | `null` | The active schedule (`{"target_c", "at"}` or `{"target_c", "deadline"}`); set via MQTT, persisted |
+| `fallback_target_c` | 23.0 | Fail-warm setpoint when a one-shot deadline passes without a new target |
+| `fallback_grace_s` | 7200 | Grace before the fallback fires |
+| `prewarm_margin_s` | 900 | Safety margin on the recovery-time estimate |
+| `k_upp` | see below | Heating rate (K/h) per wind-chill band |
+
+`k_upp` is seeded from the 2026-12-01 setback test (heating fully off at
++4 °C outdoors: house cooled 0.32–0.37 K/h, recovery at 9–10 kW ≈ 0.7–1.0
+K/h): `{"5": 0.7, "0": 0.6, "-5": 0.5, "-10": 0.4, "-15": 0.35, "-20":
+0.3}`, interpolated between bands and clamped conservatively outside the
+table (colder = slower = earlier start). These are estimates: adjust in
+`data/config.json` as measured recovery data accumulates. Learning `k_upp`
+from observed recoveries is a v0.24 candidate.
+
+### Migration notes
+
+- v0.23 includes all of v0.22 (bias learning frozen in shadow, 2 h settle
+  freeze after every setpoint change — which is what makes scheduled
+  transitions safe for the bias memory, flow-gated T1 network-fault guard,
+  split tap-stop backup threshold).
+- If you previously pushed the setpoint every minute from HA: stop. Send
+  transitions only. The old per-minute ramp is superseded by optimal start.
+- Nothing here controls the substation while Erik Tune runs in `shadow`
+  mode: the schedule is dry-run, but the log lines (`schemabyte`,
+  `FELSAKER FALLBACK`) show exactly what it *would* do.
 
 ## Quick start (Docker)
 
@@ -151,6 +289,8 @@ Sensors appear automatically via MQTT discovery. Home assistant entities that
 lack an MQTT topic (SMHI outdoor temperature, template sensors, radiator
 thermostats) can be streamed onto the bus with one automation: see
 [`examples/ha_stream_automation.yaml`](examples/ha_stream_automation.yaml).
+For eco/schedule control of the setpoint from HA (v0.23), see
+*Eco schedule & eco mode* above.
 
 ## Development
 
