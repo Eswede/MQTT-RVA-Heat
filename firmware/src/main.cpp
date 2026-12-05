@@ -173,15 +173,15 @@ void setup() {
   Serial.printf("[PINS] CS=%d SCK=%d MOSI=%d RELAY=%d ADC=%d\n",
                 PIN_CS, PIN_SCK, PIN_MOSI, PIN_RELAY, PIN_ADC);
   setRelay(false);
+  Serial.println("[W] mode");
+  WiFi.mode(WIFI_STA);
+  Serial.println("[W] begin");
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.printf("[WIFI] connecting to %s", WIFI_SSID);
   SPI.begin(PIN_SCK, -1, PIN_MOSI, PIN_CS);
   analogReadResolution(12);
   analogSetAttenuation(ADC_11db);
   setWiper(wiperForResistance(ntcResistance(SAFE_TEMP_C)));
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect(true);
-  delay(200);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.printf("[WIFI] connecting to %s", WIFI_SSID);
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
