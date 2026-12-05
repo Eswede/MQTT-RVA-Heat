@@ -9,7 +9,7 @@
 #define PIN_CS     4
 #define PIN_RELAY  5
 #define PIN_ADC    1
-#define PIN_LED    48   // onboard WS2812 (1.8V-domän på N32R16, håll brightness låg)
+#define PIN_LED    15   // 3.3V-domän (GPIO48 är 1.8V på N32R16, driver ej WS2812)
 
 #define WIFI_SSID     "CHANGE_ME"
 #define WIFI_PASS     "CHANGE_ME"
