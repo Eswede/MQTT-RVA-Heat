@@ -157,6 +157,14 @@ v0.24 (5/12 2026, efter kodgranskning inför ESP32-injektorn):
   (Origin/Referer mot Host) avvisas med 403. MQTT-lösenordet skrivs inte
   längre ut i /setup-sidans HTML (tomt fält = oförändrat).
 - SQLite: en commit per cykel (executemany) i stället för en per rad.
+
+v0.25 (efter kodgranskning, punkt 1):
+- ÅLDERSGRÄNS PÅ VÄDERDATA: ny config weather.max_age_s (default
+  2 x poll_interval_s = 3600 s). Är _state["weather"] äldre skickas en
+  tom dict till compute_inject => köldfaktor-, sol- och prognostermer
+  blir 0 (Inject = ute + offset) och gammal köldfaktor används INTE som
+  bandindex i regulatorn. Loggas en gång via log_change("weather_stale")
+  och visas som varning på dashboarden + i /api/state (weather_stale).
 """
 
 import html
@@ -240,7 +248,7 @@ DEFAULT_CONFIG = {
         "solar_gain": 0.0,       # grader fejkad värme per 100 W/m2
         "min_inject_c": -30.0, "max_inject_c": 30.0,
     },
-    "weather": {"poll_interval_s": 1800},
+    "weather": {"poll_interval_s": 1800, "max_age_s": 3600},
     "logging": {"retention_days": 400},   # gallring av samples.db (0 = av)
     "publish": {"inject": "on", "discovery": "on"},
     "auto": {
@@ -372,6 +380,7 @@ _state = {
     "influence_c": None,
     "last_calc": 0,
     "last_weather_ok": 0,
+    "weather_stale": False,
     "last_learn": 0,      # regulatorn: senaste lärtillfället (bands-minnet)
     "last_reg": None,     # senaste reglersvar (dashboarden)
     "last_prune": 0,      # senaste gallringen av samples.db
@@ -971,6 +980,21 @@ def interp_weather_temp(w, now):
     return w.get("temp_c")
 
 
+def weather_max_age_s():
+    """Konfigurerad åldersgräns för väderdata; default 2 x pollintervallet."""
+    wcfg = CONFIG["weather"]
+    v = wcfg.get("max_age_s")
+    return float(v) if v else 2.0 * float(wcfg.get("poll_interval_s", 1800))
+
+
+def fresh_weather(w, now, max_age_s):
+    """REN FUNKTION (v0.25): väder-dict om färsk, annars {} så att
+    köldfaktor-/sol-/prognostermerna blir 0 i compute_inject."""
+    if w and now - float(w.get("ts") or 0) <= float(max_age_s):
+        return w
+    return {}
+
+
 def clip_inject(v, p):
     """Klipp till [min_inject_c, max_inject_c] med två decimaler."""
     return round(max(float(p["min_inject_c"]),
@@ -1413,6 +1437,18 @@ def control_loop():
                 samples = dict(_state["samples"])   # skalet kopieras; posterna ersätts aldrig
                 last_learn = _state["last_learn"]
                 last_prune = _state["last_prune"]
+                now = time.time()
+                max_age = weather_max_age_s()
+                stale = bool(w) and (now - float(w.get("ts") or 0)) > max_age
+                if stale:
+                    w = {}   # v0.25: gammal väderdata -> alla vädertermer 0
+                    _state["weather_stale"] = True
+                    log_change("weather_stale",
+                               f"väderdata för gammal (> {int(max_age)} s): "
+                               "köldfaktor/sol/prognos sätts till 0")
+                else:
+                    _state["weather_stale"] = False
+                    _log_states.pop("weather_stale", None)
 
             # gallra samples.db ~en gång per dygn (logging.retention_days)
             if time.time() - last_prune >= 86400:
@@ -1779,6 +1815,7 @@ DASH_T = """
  <span class="chip">Läge: {{ mode }}</span>
  <span class="chip {{ 'ok' if auto_on else 'warn' }}">{{ auto_lbl }}</span>
  <span class="chip">Väder: {{ last_weather }}</span>
+ {% if weather_stale %}<span class="chip warn">Väderdata för gammal – köldfaktor/sol/prognos = 0</span>{% endif %}
 </div>
 
 <h2>Vår styrning</h2>
@@ -2079,6 +2116,7 @@ def dashboard():
         auto_lbl=auto_lbl,
         last_weather=(f"senast {fmt_age(_state['last_weather_ok'])}"
                       if _state["last_weather_ok"] else "väntar på svar"),
+        weather_stale=bool(_state.get("weather_stale")),
         inject=_state["inject_c"], influence=_state["influence_c"],
         off=CONFIG["injector"]["offset_c"],
         ute=current_ute(), rows=rows,
@@ -2135,6 +2173,9 @@ def api_state():
         "last_weather": (f"senast {fmt_age(_state['last_weather_ok'])}"
                          if _state["last_weather_ok"]
                          else "väntar på svar"),
+        "weather_stale": bool(_state.get("weather_stale")),
+        "weather_age_s": (int(time.time() - (_state["weather"] or {}).get("ts", 0))
+                          if _state["weather"] else None),
     })
 
 
