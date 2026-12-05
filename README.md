@@ -6,7 +6,8 @@ heating substations. Erik Tune computes a **faked outdoor temperature**
 ("Inject") from weather forecasts, wind chill and solar gain, publishes it over
 MQTT, and logs everything to SQLite. In active use, an ESP32 + digital
 potentiometer replaces the outdoor sensor signal of the heating controller
-(that hardware is separate; this repo is the brain).
+(that hardware lives in [`firmware/`](firmware/) (PlatformIO, ESP32-S3) and
+[`kicad/`](kicad/) (schema/PCB); this repo is the brain).
 
 > Not affiliated with Ngenic AB. "Erik Tune" is a personal hobby project
 > inspired by how Ngenic Tune works.
@@ -118,6 +119,8 @@ port-forward it and never expose the proxy publicly.
 | `erik-tune/forecast/koldfaktor_c` | float | Wind chill at horizon (+N h) |
 | `erik-tune/weather/now` | JSON | Full weather: temp, wind, radiation, wind chill series |
 | `erik-tune/solar/wm2` | int | Shortwave radiation |
+| `erik-tune/inject/json` | JSON, retain, QoS 1 | ESP32-injektor-kontrakt (v0.24): `{"temp_c","influence_c","mode","ts","seq","valid_s"}`; `temp_c=null` = släpp reläet; `ts+valid_s < nu` = vakthund. Konsumeras av [`firmware/`](firmware/) |
+| `erik-tune/esp32/status` | string, retain | Status från ESP32-firmware (senast satta värde / watchdog / released) |
 | `erik-tune/forecast/temp_c` | float | Forecast temperature at horizon |
 | `erik-tune/forecast/drop_c` | float | Forecast temp − current temp |
 | `erik-tune/ute/temp_c` | float, retain | Outdoor temp actually used (MQTT role or Open-Meteo fallback) |
