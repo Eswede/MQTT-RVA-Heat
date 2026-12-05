@@ -230,6 +230,45 @@ def test_compute_inject_clip_30():
 
 
 # ---------------------------------------------------------------------------
+# v0.25: åldersgräns på väderdata (granskningens punkt 1)
+# ---------------------------------------------------------------------------
+
+def test_fresh_weather_passthrough_and_stale():
+    now = time.time()
+    w = {"ts": now - 100, "solar_wm2": 800.0}
+    assert app.fresh_weather(w, now, 3600) == w          # färsk -> igenom
+    stale = {"ts": now - 7200, "solar_wm2": 800.0}
+    assert app.fresh_weather(stale, now, 3600) == {}     # gammal -> tom
+    assert app.fresh_weather({}, now, 3600) == {}        # saknas -> tom
+    assert app.fresh_weather(None, now, 3600) == {}      # None -> tom
+
+
+def test_stale_weather_zeroes_solar_and_forecast_terms():
+    # 2 h gammal väderdata (max_age 3600 s): solar_gain får INTE påverka inject
+    now = time.time()
+    p = _p(solar_gain=1.0, pre_gain=1.0, koldfaktor_gain=0.5)
+    fresh = {"ts": now, "solar_wm2": 800.0, "forecast_drop_c": -6.0,
+             "koldfaktor_c": -8.0, "temp_c": 0.0}
+    stale = dict(fresh, ts=now - 7200)
+    inj_fresh, _ = app.compute_inject(0.0, app.fresh_weather(fresh, now, 3600), p)
+    inj_stale, inf_stale = app.compute_inject(0.0, app.fresh_weather(stale, now, 3600), p)
+    # färsk: 0 + vind 0.5*(-8) (-4) + sol 1.0*800/100 (+8) + prognos 1.0*-6 (-6) = -2
+    assert inj_fresh == -2.0
+    assert inj_stale == 0.0 and inf_stale == 0.0   # gammal data => bara ute+offset
+
+
+def test_weather_max_age_default_is_2x_poll_interval():
+    old = app.CONFIG["weather"]
+    try:
+        app.CONFIG["weather"] = {"poll_interval_s": 1800}
+        assert app.weather_max_age_s() == 3600.0
+        app.CONFIG["weather"]["max_age_s"] = 900
+        assert app.weather_max_age_s() == 900.0
+    finally:
+        app.CONFIG["weather"] = old
+
+
+# ---------------------------------------------------------------------------
 # apply_regulation: TECKNET + influence efter klippning
 # ---------------------------------------------------------------------------
 
