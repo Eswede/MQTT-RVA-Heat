@@ -27,6 +27,16 @@ KiCad-kopplat AI-verktyg).
 | GPIO4/18/23 | MCP41010 CS/SCK/SI (pin 1/2/3) |
 | QAC_A | MCP41010 PA+PW+PB (6+5+7), R_p ena sida, J1 pin 1, relä NO |
 | QAC_B | R_p andra sida, GND |
+| SKYDD_A | 1N4007 katod→QAC_A, anod→3V3 (klämmer överspänning) + 1N4007 anod→GND, katod→QAC_A (klämmer underspänning) |
+
+## Verifierad mot riktig RVA (B9–M)
+
+Mätt med riktig QAC31 inkopplad: spänningen över B9–M ligger på
+**mV-nivå** (bryggans seriemotstånd gör att belastad spänning är låg;
+~10 V gäller bara tomgång vid den pulserade mätningen). Därför är
+direktkoppling av MCP41010 med VDD = 3,3 V säker. Skyddsdioderna på
+QAC_A (SKYDD_A) sitter kvar ändå som dubbel säkerhet mot felkoppling
+och transienter. RVA:s M och ESP32:s GND måste vara gemensam jord.
 | QAC_REAL | J2 pin 1 → relä NC |
 | RVA_IN | relä COM → J3 pin 1 (RVA plint 1) |
 | RELAY_DRV | GPIO5 → 220R → BC547C bas; emitter GND; collector spole; 1N4007 över spolen katod→5V |
