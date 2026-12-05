@@ -95,7 +95,7 @@ void publishStatus(const char* msg) {
 
 void onInject(const char* payload) {
   Serial.printf("[MQTT-RX] %s payload=%s\n", TOPIC_INJECT, payload);
-  StaticJsonDocument<256> doc;
+  JsonDocument doc;
   DeserializationError err = deserializeJson(doc, payload);
   if (err) {
     Serial.printf("[JSON] parse error: %s\n", err.c_str());
