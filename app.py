@@ -165,6 +165,11 @@ v0.25 (efter kodgranskning, punkt 1):
   blir 0 (Inject = ute + offset) och gammal köldfaktor används INTE som
   bandindex i regulatorn. Loggas en gång via log_change("weather_stale")
   och visas som varning på dashboarden + i /api/state (weather_stale).
+- HÅRDVARANS OMRÅDE (granskningens punkt 4): nya injector.hw_min_c/hw_max_c
+  (-35/+20, ESP32+digipot). clip_inject klipper nu till SKÄRNINGEN av
+  mjukvaru- och hårdvaruintervall, influence räknas efter klippningen,
+  och /tuning har fält för hw-gränserna. inject/json får nya fält
+  hw_min_c/hw_max_c (befintliga fält oförändrade).
 """
 
 import html
@@ -247,6 +252,7 @@ DEFAULT_CONFIG = {
         "koldfaktor_gain": 0.0,  # andel vindavkylning som fejkad kyla (0..1)
         "solar_gain": 0.0,       # grader fejkad värme per 100 W/m2
         "min_inject_c": -30.0, "max_inject_c": 30.0,
+        "hw_min_c": -35.0, "hw_max_c": 20.0,   # v0.25: ESP32/digipotens omrade (QAC31)
     },
     "weather": {"poll_interval_s": 1800, "max_age_s": 3600},
     "logging": {"retention_days": 400},   # gallring av samples.db (0 = av)
@@ -996,9 +1002,12 @@ def fresh_weather(w, now, max_age_s):
 
 
 def clip_inject(v, p):
-    """Klipp till [min_inject_c, max_inject_c] med två decimaler."""
-    return round(max(float(p["min_inject_c"]),
-                     min(float(p["max_inject_c"]), v)), 2)
+    """Klipp till skärningen av [min_inject_c, max_inject_c] och hårdvarans
+    [hw_min_c, hw_max_c] (v0.25), med två decimaler. Saknas hw-gränser
+    används bara mjukvarugränserna (bakåtkompatibelt)."""
+    lo = max(float(p["min_inject_c"]), float(p.get("hw_min_c", -1e9)))
+    hi = min(float(p["max_inject_c"]), float(p.get("hw_max_c", 1e9)))
+    return round(max(lo, min(hi, v)), 2)
 
 
 def compute_inject(ute, w=None, p=None):
@@ -1422,10 +1431,13 @@ def inject_payload(inject_c, influence_c, mode, now, seq, publish_on=True):
     av): ESP32:n släpper reläet direkt. valid_s = hur länge värdet gäller;
     ESP32:n ska behandla ts + valid_s < nu som utgånget (vakthund)."""
     ok = publish_on and inject_c is not None
+    inj = CONFIG["injector"]
     return {"temp_c": inject_c if ok else None,
             "influence_c": influence_c if ok else None,
             "mode": mode, "ts": int(now), "seq": int(seq),
-            "valid_s": 3 * CYCLE_S}
+            "valid_s": 3 * CYCLE_S,
+            "hw_min_c": float(inj.get("hw_min_c", -35.0)),
+            "hw_max_c": float(inj.get("hw_max_c", 20.0))}
 
 
 def control_loop():
@@ -1945,6 +1957,14 @@ TUNE_T = """
 <div class="card col"><label for="solar_gain">solar_gain</label>
 <span class="muted">grader fejkad extra värme per 100 W/m²</span>
 <input name="solar_gain" id="solar_gain" value="{{i['solar_gain']}}"></div>
+
+<div class="card col"><label for="hw_min_c">hw_min_c (hårdvara)</label>
+<span class="muted">lägst fejkad utetemp ESP32/digipot kan ge (°C)</span>
+<input name="hw_min_c" id="hw_min_c" value="{{i['hw_min_c']}}"></div>
+
+<div class="card col"><label for="hw_max_c">hw_max_c (hårdvara)</label>
+<span class="muted">högst fejkad utetemp ESP32/digipot kan ge (°C)</span>
+<input name="hw_max_c" id="hw_max_c" value="{{i['hw_max_c']}}"></div>
 
 <div class="card col"><label for="pub">Publicera Inject/Influence</label>
 <select name="pub" id="pub"><option value="on" {{p1}}>on</option>
@@ -2486,7 +2506,8 @@ def _tune_apply(f) -> None:
     """/tuning-formuläret till CONFIG (anropas under _cfg_lock)."""
     i = CONFIG["injector"]
     i["mode"] = "active" if f.get("mode") == "active" else "shadow"
-    for k in ("offset_c", "pre_gain", "koldfaktor_gain", "solar_gain"):
+    for k in ("offset_c", "pre_gain", "koldfaktor_gain", "solar_gain",
+              "hw_min_c", "hw_max_c"):
         try:
             i[k] = float(f.get(k) or 0)
         except ValueError:

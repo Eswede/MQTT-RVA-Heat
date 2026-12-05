@@ -186,10 +186,13 @@ def _p(**over):
 # ---------------------------------------------------------------------------
 
 def test_clip_inject():
-    p = _p()
-    assert app.clip_inject(40.0, p) == 30.0
+    p = _p()   # v0.25 default: hw -35..20 => skärning med -30..30 blir -30..20
+    assert app.clip_inject(40.0, p) == 20.0
     assert app.clip_inject(-40.0, p) == -30.0
     assert app.clip_inject(5.556, p) == 5.56
+    p_nohw = _p()
+    p_nohw.pop("hw_min_c"); p_nohw.pop("hw_max_c")   # utan hw-nycklar: bara mjukvarugränser
+    assert app.clip_inject(40.0, p_nohw) == 30.0
 
 
 def test_compute_inject_none_without_ute():
@@ -227,6 +230,37 @@ def test_compute_inject_solar_and_pre_terms():
 def test_compute_inject_clip_30():
     inj, inf = app.compute_inject(-29.0, {}, _p(offset_c=-3.0))
     assert inj == -30.0 and inf == -1.0   # klippt: influence = inject - ute
+
+
+def test_clip_inject_hw_intersection():
+    # mjukvara -30..30, hårdvara -35..20 -> skärningen -30..20
+    p = _p(min_inject_c=-30.0, max_inject_c=30.0, hw_min_c=-35.0, hw_max_c=20.0)
+    assert app.clip_inject(25.0, p) == 20.0     # hw_max klipper
+    assert app.clip_inject(-40.0, p) == -30.0   # mjuk min klipper
+    # utan hw-nycklar: bakåtkompatibelt, bara mjukvarugränser
+    p2 = _p(min_inject_c=-30.0, max_inject_c=30.0)
+    p2.pop("hw_min_c"); p2.pop("hw_max_c")
+    assert app.clip_inject(40.0, p2) == 30.0
+
+
+def test_inject_influence_after_hw_clip():
+    # ute=-29, offset=-3 => rått -32, hw_min=-35 håller, mjuk min -30 klipper;
+    # influence beräknas EFTER klippningen
+    p = _p(offset_c=-3.0, min_inject_c=-30.0, max_inject_c=30.0,
+           hw_min_c=-35.0, hw_max_c=20.0)
+    inj, inf = app.compute_inject(-29.0, {}, p)
+    assert inj == -30.0 and inf == -1.0
+    # hårdvarans max +20: ute=25, offset=+10 => rått 35 -> klipps till 20
+    inj2, inf2 = app.compute_inject(25.0, {}, _p(offset_c=10.0, hw_max_c=20.0))
+    assert inj2 == 20.0 and inf2 == -5.0
+
+
+def test_inject_payload_has_hw_range():
+    app.CONFIG["injector"]["hw_min_c"] = -35.0
+    app.CONFIG["injector"]["hw_max_c"] = 20.0
+    pl = app.inject_payload(-5.0, 2.0, "active", 1700000000, 7, True)
+    assert pl["hw_min_c"] == -35.0 and pl["hw_max_c"] == 20.0
+    assert pl["temp_c"] == -5.0 and pl["seq"] == 7
 
 
 # ---------------------------------------------------------------------------
@@ -1305,7 +1339,8 @@ def test_weather_interpolation_v024():
 def test_inject_payload_contract_v024():
     d = app.inject_payload(4.25, -1.0, "active", 1000.7, 7)
     assert d == {"temp_c": 4.25, "influence_c": -1.0, "mode": "active",
-                 "ts": 1000, "seq": 7, "valid_s": 3 * app.CYCLE_S}
+                 "ts": 1000, "seq": 7, "valid_s": 3 * app.CYCLE_S,
+                 "hw_min_c": -35.0, "hw_max_c": 20.0}   # v0.25: tillagda fält
     assert app.inject_payload(None, None, "active", 1, 1)["temp_c"] is None
     assert app.inject_payload(4.0, 0.0, "active", 1, 1,
                               publish_on=False)["temp_c"] is None
