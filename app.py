@@ -2181,7 +2181,6 @@ def static_file(fname: str):
 @app.get("/api/state")
 def api_state():
     """Live-värden för app.js tyst pollning (ingen sidomladdning)."""
-    w = _state["weather"] or {}
     rec = _state["samples"].get("indoor_temp_c")
     return JSONResponse({
         "ar": f"{rec['value']:.1f}" if rec else "-",

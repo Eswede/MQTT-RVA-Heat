@@ -34,8 +34,9 @@ if VENDOR.exists():                     # ren-python jinja2/markupsafe för test
     sys.path.insert(0, str(VENDOR))
 sys.path.insert(0, str(HERE.parent))
 
-if not os.environ.get("ERIK_DATA"):     # DB/config i temp, aldrig /data
-    os.environ["ERIK_DATA"] = tempfile.mkdtemp(prefix="erik-tune-test-")
+# v0.25: varje korning ska bo*rja tomt - egen temporar katalog per process,
+# aldrig /data och aldrig en andra korning mot samma katalog.
+os.environ["ERIK_DATA"] = tempfile.mkdtemp(prefix="erik-tune-test-")
 
 
 # ---------------------------------------------------------------------------
