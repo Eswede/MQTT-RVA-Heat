@@ -9,12 +9,10 @@
 #define PIN_RELAY  5
 #define PIN_ADC    1
 
-#define WIFI_SSID     "CHANGE_ME"
-#define WIFI_PASS     "CHANGE_ME"
-#define MQTT_HOST     "CHANGE_ME"
+#include "secrets.h"   // gitignorerad; kopiera från secrets.h.example
+#ifndef MQTT_PORT
 #define MQTT_PORT     1883
-#define MQTT_USER     ""
-#define MQTT_PASS     ""
+#endif
 #define TOPIC_INJECT  "erik-tune/inject/json"
 #define TOPIC_STATUS  "erik-tune/esp32/status"
 #define TOPIC_LWT     "erik-tune/esp32/lwt"
