@@ -4,7 +4,7 @@
 #include <ArduinoJson.h>
 
 #define PIN_SCK    18
-#define PIN_MOSI   23
+#define PIN_MOSI   17   // GPIO23 finns inte på ESP32-S3 (S3 har 0-21, 26-48)
 #define PIN_CS     4
 #define PIN_RELAY  5
 #define PIN_ADC    1
