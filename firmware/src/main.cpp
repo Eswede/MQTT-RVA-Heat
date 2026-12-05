@@ -2,14 +2,12 @@
 #include <PubSubClient.h>
 #include <SPI.h>
 #include <ArduinoJson.h>
-#include <Adafruit_NeoPixel.h>
 
 #define PIN_SCK    18
 #define PIN_MOSI   23
 #define PIN_CS     4
 #define PIN_RELAY  5
 #define PIN_ADC    1
-#define PIN_LED    15   // 3.3V-domän (GPIO48 är 1.8V på N32R16, driver ej WS2812)
 
 #define WIFI_SSID     "CHANGE_ME"
 #define WIFI_PASS     "CHANGE_ME"
@@ -34,20 +32,11 @@ const float NTC_R[12] = {672.1f,668.1f,663.2f,657.3f,650.4f,642.4f,
 
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
-Adafruit_NeoPixel rgb(1, PIN_LED, NEO_GRB + NEO_KHZ800);
 
 unsigned long lastInjectMs = 0;
 unsigned long lastSeqSeen  = 0;
 bool relayOn = false;
 float lastTemp = 0.0f;
-
-void ledBlink(int times, int ms, uint32_t color) {
-  for (int i = 0; i < times; i++) {
-    rgb.setPixelColor(0, color); rgb.show(); delay(ms);
-    rgb.setPixelColor(0, 0);       rgb.show(); delay(ms);
-  }
-  if (relayOn) { rgb.setPixelColor(0, rgb.Color(0, 255, 0)); rgb.show(); }
-}
 
 void setWiper(uint8_t v) {
   Serial.printf("[SPI] setWiper(%u)\n", v);
@@ -88,15 +77,12 @@ float readRealQAC31() {
 void setRelay(bool on) {
   relayOn = on;
   digitalWrite(PIN_RELAY, on ? HIGH : LOW);
-  rgb.setPixelColor(0, on ? rgb.Color(0, 255, 0) : 0);
-  rgb.show();
   Serial.printf("[RELAY] GPIO5 -> %s (%s)\n", on ? "HIGH" : "LOW",
                 on ? "NO: fejkad QAC31 till RVA" : "NC: riktig QAC31 till RVA");
 }
 
 void parkSafe() {
   Serial.println("[WATCHDOG] parking at safe value");
-  ledBlink(3, 120, rgb.Color(255, 0, 0));
   setRelay(true);
   setWiper(wiperForResistance(ntcResistance(SAFE_TEMP_C)));
 }
@@ -154,26 +140,22 @@ void onInject(const char* payload) {
 void onMqtt(char* topic, byte* payload, unsigned int len) {
   Serial.printf("[MQTT] message on %s (%u bytes)\n", topic, len);
   if (strcmp(topic, TOPIC_INJECT) == 0) {
-    ledBlink(2, 80, rgb.Color(0, 255, 255));   // dubbelblink cyan = inject mottagen
     char msg[256];
     unsigned int n = len < sizeof(msg) - 1 ? len : sizeof(msg) - 1;
     memcpy(msg, payload, n);
     msg[n] = 0;
     onInject(msg);
   } else {
-    ledBlink(1, 80, rgb.Color(255, 255, 255)); // enkelblink vit = övrigt MQTT
   }
 }
 
 void reconnectMqtt() {
   while (!mqtt.connected()) {
     Serial.printf("[MQTT] connecting to %s:%d ...\n", MQTT_HOST, MQTT_PORT);
-    ledBlink(1, 300, rgb.Color(255, 255, 0));
     if (mqtt.connect("erik-tune-esp32", MQTT_USER, MQTT_PASS,
                      TOPIC_LWT, 1, true, "offline")) {
       mqtt.subscribe(TOPIC_INJECT, 1);
       mqtt.publish(TOPIC_LWT, "online", true);
-      ledBlink(2, 100, rgb.Color(0, 255, 0));
       publishStatus("connected");
     } else {
       Serial.printf("[MQTT] failed rc=%d, retry 2s\n", mqtt.state());
@@ -184,15 +166,12 @@ void reconnectMqtt() {
 
 void setup() {
   Serial.begin(115200);
-  rgb.begin();
-  rgb.setBrightness(40);
   Serial.println("\n[BOOT] erik-tune ESP32-S3 injector starting");
-  ledBlink(3, 200, rgb.Color(0, 0, 255));       // boot: blå x3
   pinMode(PIN_CS, OUTPUT);
   pinMode(PIN_RELAY, OUTPUT);
   digitalWrite(PIN_CS, HIGH);
-  Serial.printf("[PINS] CS=%d SCK=%d MOSI=%d RELAY=%d ADC=%d LED=%d\n",
-                PIN_CS, PIN_SCK, PIN_MOSI, PIN_RELAY, PIN_ADC, PIN_LED);
+  Serial.printf("[PINS] CS=%d SCK=%d MOSI=%d RELAY=%d ADC=%d\n",
+                PIN_CS, PIN_SCK, PIN_MOSI, PIN_RELAY, PIN_ADC);
   setRelay(false);
   SPI.begin(PIN_SCK, -1, PIN_MOSI, PIN_CS);
   analogReadResolution(12);
@@ -201,10 +180,7 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.printf("[WIFI] connecting to %s", WIFI_SSID);
   while (WiFi.status() != WL_CONNECTED) {
-    rgb.setPixelColor(0, rgb.Color(255, 255, 0)); rgb.show();
-    delay(125);
-    rgb.setPixelColor(0, 0); rgb.show();
-    delay(125);
+    delay(500);
     Serial.print(".");
   }
   Serial.printf("\n[WIFI] connected, IP=%s RSSI=%d\n",
@@ -228,7 +204,6 @@ void loop() {
   static unsigned long lastHb = 0;
   if (millis() - lastHb > 10000) {
     lastHb = millis();
-    ledBlink(1, 50, rgb.Color(0, 0, 128));   // livstecken: mörkblå blink / 10 s
     Serial.printf("[LOOP] alive uptime=%lus relay=%s lastTemp=%.2f seq=%lu\n",
                   millis() / 1000, relayOn ? "ON" : "OFF", lastTemp, lastSeqSeen);
     if (relayOn) readRealQAC31();
