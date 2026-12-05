@@ -13,3 +13,6 @@ ngenic.env
 .vscode/
 .idea/
 .DS_Store
+
+# ESP32 firmware secrets (aldrig i git)
+firmware/src/secrets.h
