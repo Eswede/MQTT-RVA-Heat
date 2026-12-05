@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""v0.25: webbtester mot riktig FastAPI + TestClient.
+
+Hoppar över hela filen om fastapi/httpx saknas (lokalt utan dev-krav);
+i CI installeras requirements.txt + requirements-dev.txt, sa testen kors.
+
+Tacker: CSRF-vakt (403 vid fel Origin, 303 vid egen), /geo/set utan
+Referer = 403, huvudsidor 200, MQTT-losenordet las inte ut i /setup-HTML.
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+os.environ["ERIK_DATA"] = tempfile.mkdtemp(prefix="erik-tune-webtest-")
+
+try:
+    from fastapi.testclient import TestClient  # riktig fastapi + httpx behovs
+    import httpx  # noqa: F401
+except Exception:
+    pytest.skip("riktig fastapi/httpx saknas (test_regulator stubbar fastapi)",
+                allow_module_level=True)
+
+import app as appmod
+
+HOST = "http://testserver"
+
+
+@pytest.fixture(scope="module")
+def client():
+    appmod.CONFIG["mqtt"]["host"] = "localhost"   # annars redirectar / till /setup
+    return TestClient(appmod.app)
+
+
+def test_post_offset_evil_origin_403_and_unchanged(client):
+    before = appmod.CONFIG["injector"]["offset_c"]
+    r = client.post("/offset", data={"v": "5"},
+                    headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403
+    assert appmod.CONFIG["injector"]["offset_c"] == before
+
+
+def test_post_offset_own_origin_303(client):
+    r = client.post("/offset", data={"v": "1.5"}, headers={"Origin": HOST},
+                    follow_redirects=False)
+    assert r.status_code == 303
+    assert appmod.CONFIG["injector"]["offset_c"] == 1.5
+
+
+def test_geo_set_without_referer_403(client):
+    r = client.get("/geo/set", params={"lat": "59.3", "lon": "18.0"})
+    assert r.status_code == 403
+
+
+def test_geo_set_with_own_referer_not_403(client):
+    r = client.get("/geo/set", params={"lat": "59.3", "lon": "18.0"},
+                   headers={"Referer": HOST + "/setup"})
+    assert r.status_code != 403
+
+
+def test_pages_200(client):
+    for p in ["/", "/setup", "/tuning", "/api/state"]:
+        r = client.get(p)
+        assert r.status_code == 200, p
+
+
+def test_setup_html_hides_mqtt_password(client):
+    appmod.CONFIG["mqtt"]["pass"] = "hemligt-losen-123"
+    r = client.get("/setup")
+    assert r.status_code == 200
+    assert "hemligt-losen-123" not in r.text

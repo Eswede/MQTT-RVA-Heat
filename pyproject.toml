@@ -1,0 +1,4 @@
+[tool.ruff]
+# v0.25: lint i CI kollar bara riktiga fel (syntax/pyflakes), inte stil -
+# app.py har historisk stil som inte ska bryta bygget.
+select = ["E9", "F"]
