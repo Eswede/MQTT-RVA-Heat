@@ -177,6 +177,9 @@ void setup() {
   analogReadResolution(12);
   analogSetAttenuation(ADC_11db);
   setWiper(wiperForResistance(ntcResistance(SAFE_TEMP_C)));
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(true);
+  delay(200);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.printf("[WIFI] connecting to %s", WIFI_SSID);
   while (WiFi.status() != WL_CONNECTED) {
