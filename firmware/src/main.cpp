@@ -8,6 +8,7 @@
 #define PIN_CS     4
 #define PIN_RELAY  5
 #define PIN_ADC    1
+#define PIN_LED    2   // ej GPIO47/48 (1.8V-domän på N32R16)
 
 #define WIFI_SSID     "CHANGE_ME"
 #define WIFI_PASS     "CHANGE_ME"
@@ -47,6 +48,14 @@ void setWiper(uint8_t v) {
   digitalWrite(PIN_CS, HIGH);
 }
 
+void ledBlink(int times, int ms) {
+  for (int i = 0; i < times; i++) {
+    digitalWrite(PIN_LED, HIGH); delay(ms);
+    digitalWrite(PIN_LED, LOW);  delay(ms);
+  }
+  if (relayOn) digitalWrite(PIN_LED, HIGH);
+}
+
 float ntcResistance(float t) {
   t = constrain(t, -35.0f, 20.0f);
   int i = (int)((t + 35.0f) / 5.0f);
@@ -78,12 +87,14 @@ float readRealQAC31() {
 void setRelay(bool on) {
   relayOn = on;
   digitalWrite(PIN_RELAY, on ? HIGH : LOW);
+  digitalWrite(PIN_LED, on ? HIGH : LOW);
   Serial.printf("[RELAY] GPIO5 -> %s (%s)\n", on ? "HIGH" : "LOW",
                 on ? "NO: fejkad QAC31 till RVA" : "NC: riktig QAC31 till RVA");
 }
 
 void parkSafe() {
   Serial.println("[WATCHDOG] parking at safe value");
+  ledBlink(3, 120);
   setRelay(true);
   setWiper(wiperForResistance(ntcResistance(SAFE_TEMP_C)));
 }
@@ -110,6 +121,13 @@ void onInject(const char* payload) {
   Serial.printf("[JSON] seq=%lu ts=%ld valid_s=%d temp_c=%s mode=%s\n",
                 seq, ts, validS, hasTemp ? String(temp, 2).c_str() : "null",
                 doc["mode"] | "?");
+  const char* modeStr = doc["mode"] | "shadow";
+  if (strcmp(modeStr, "active") != 0) {
+    Serial.printf("[LOGIC] mode=%s (ej active) -> slapper reläet\n", modeStr);
+    setRelay(false);
+    publishStatus("shadow mode: released");
+    return;
+  }
   if (!hasTemp) {
     Serial.println("[LOGIC] temp_c null -> release relay");
     setRelay(false);
@@ -137,6 +155,8 @@ void onInject(const char* payload) {
 
 void onMqtt(char* topic, byte* payload, unsigned int len) {
   Serial.printf("[MQTT] message on %s (%u bytes)\n", topic, len);
+  if (strcmp(topic, TOPIC_INJECT) == 0) ledBlink(2, 80);   // dubbelblink = inject
+  else ledBlink(1, 80);                                     // enkelblink = övrigt
   if (strcmp(topic, TOPIC_INJECT) == 0) {
     char msg[256];
     unsigned int n = len < sizeof(msg) - 1 ? len : sizeof(msg) - 1;
@@ -165,7 +185,9 @@ void reconnectMqtt() {
 
 void setup() {
   Serial.begin(115200);
+  pinMode(PIN_LED, OUTPUT);
   Serial.println("\n[BOOT] erik-tune ESP32-S3 injector starting");
+  ledBlink(3, 200);   // boot: 3 långsamma blink
   pinMode(PIN_CS, OUTPUT);
   pinMode(PIN_RELAY, OUTPUT);
   digitalWrite(PIN_CS, HIGH);
@@ -181,9 +203,11 @@ void setup() {
   Serial.printf("[WIFI] connecting to %s", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
+    digitalWrite(PIN_LED, !digitalRead(PIN_LED));   // snabb blink under WiFi
+    delay(250);
     Serial.print(".");
   }
+  ledBlink(2, 100);   // WiFi klar: dubbelblink
   Serial.printf("\n[WIFI] connected, IP=%s RSSI=%d\n",
                 WiFi.localIP().toString().c_str(), WiFi.RSSI());
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
