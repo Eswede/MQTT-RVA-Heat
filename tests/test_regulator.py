@@ -1215,6 +1215,105 @@ def test_handle_cmd_next_target_v023():
 
 
 # ---------------------------------------------------------------------------
+# v0.24: granskningsfixar
+# ---------------------------------------------------------------------------
+
+def test_koldfaktor_ignores_sensor_vs_model_offset_v024():
+    # ingen vind: OM-köldfaktor = OM-temp => inget vindtillägg, även om den
+    # lokala givaren (2 C) skiljer sig från OM-cellen (-1 C)
+    w = {"temp_c": -1.0, "koldfaktor_c": app.ec_koldfaktor(-1.0, 0.0)}
+    inj, inf = app.compute_inject(2.0, w, _p(koldfaktor_gain=0.5))
+    assert inj == 2.0 and inf == 0.0
+    # med vind: tillägget = gain * (kold_OM - temp_OM), lagt på lokal ute
+    w = {"temp_c": -1.0, "koldfaktor_c": -7.0}
+    inj, inf = app.compute_inject(2.0, w, _p(koldfaktor_gain=0.5))
+    assert inj == -1.0 and inf == -3.0
+
+
+def test_oneshot_cleared_when_setpoint_already_target_v024():
+    a = json.loads(json.dumps(app.DEFAULT_CONFIG["auto"]))
+    a["setpoint_c"] = 19.0
+    tz = "Europe/Stockholm"
+    dl = (datetime.now(ZoneInfo(tz)) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M")
+    a["next_target"] = {"target_c": 19.0, "deadline": dl}
+    saved = app.save_config
+    app.save_config = lambda cfg: None
+    try:
+        app.run_schedule(a, 0.0, 19.0, time.time(), tz)
+    finally:
+        app.save_config = saved
+    assert a["next_target"] is None, "engångsschemat ska släppas vid switch"
+    assert a["setpoint_c"] == 19.0, "ingen falsk fallback till 23 C"
+
+
+def test_next_deadline_uses_now_param_v024():
+    tz = "Europe/Stockholm"
+    base = datetime(2026, 12, 5, 4, 0, tzinfo=ZoneInfo(tz)).timestamp()
+    ts, one = app._next_deadline_ts({"target_c": 23.0, "at": "05:30"}, tz, base)
+    assert one is False and abs(ts - (base + 5400)) < 1
+    later = datetime(2026, 12, 5, 6, 0, tzinfo=ZoneInfo(tz)).timestamp()
+    ts2, _ = app._next_deadline_ts({"target_c": 23.0, "at": "05:30"}, tz, later)
+    assert abs(ts2 - (base + 5400 + 86400)) < 1
+
+
+def test_weather_interpolation_v024():
+    w = {"temp_c": 0.0, "temp_points": [(1000.0, 0.0), (4600.0, 2.0)]}
+    assert app.interp_weather_temp(w, 2800.0) == 1.0
+    assert app.interp_weather_temp(w, 9999.0) == 0.0       # utanför: timvärdet
+    assert app.interp_weather_temp({"temp_c": 3.5}, 2800.0) == 3.5
+
+
+def test_inject_payload_contract_v024():
+    d = app.inject_payload(4.25, -1.0, "active", 1000.7, 7)
+    assert d == {"temp_c": 4.25, "influence_c": -1.0, "mode": "active",
+                 "ts": 1000, "seq": 7, "valid_s": 3 * app.CYCLE_S}
+    assert app.inject_payload(None, None, "active", 1, 1)["temp_c"] is None
+    assert app.inject_payload(4.0, 0.0, "active", 1, 1,
+                              publish_on=False)["temp_c"] is None
+
+
+def test_same_origin_csrf_v024():
+    h = {"host": "pi:8080", "origin": "http://pi:8080"}
+    assert app.same_origin(h) is True
+    assert app.same_origin({"host": "pi:8080",
+                            "origin": "https://evil.example"}) is False
+    assert app.same_origin({"host": "pi:8080", "origin": "null"}) is False
+    assert app.same_origin({"host": "pi:8080",
+                            "referer": "http://pi:8080/geo/search?q=x"}) is True
+    assert app.same_origin({"host": "pi:8080"}) is None
+
+
+def test_password_not_rendered_and_kept_v024():
+    saved = dict(app.CONFIG["mqtt"])
+    try:
+        app.CONFIG["mqtt"].update({"user": "erik", "pass": "hemligt123"})
+        html_out = app.setup_get()
+        body = getattr(html_out, "content", html_out)
+        assert "hemligt123" not in str(body)
+        changed = app._form_to_config_ports(
+            {"host": app.CONFIG["mqtt"]["host"],
+             "port": str(app.CONFIG["mqtt"]["port"]),
+             "user": "erik", "passw": ""})
+        assert app.CONFIG["mqtt"]["pass"] == "hemligt123" and not changed
+    finally:
+        app.CONFIG["mqtt"].clear()
+        app.CONFIG["mqtt"].update(saved)
+
+
+def test_config_falls_back_to_bak_v024():
+    saved_cfg = json.loads(json.dumps(app.CONFIG))
+    try:
+        app.save_config(app.CONFIG)          # skapar config.json
+        app.save_config(app.CONFIG)          # ...och config.bak
+        assert app.CONFIG_BAK.exists()
+        app.CONFIG_PATH.write_text("")       # "strömavbrott": tom fil
+        cfg = app.load_config()
+        assert cfg["injector"]["mode"] == saved_cfg["injector"]["mode"]
+    finally:
+        app.save_config(saved_cfg)
+
+
+# ---------------------------------------------------------------------------
 # Runner (pytest plockar upp samma funktioner automatiskt)
 # ---------------------------------------------------------------------------
 
