@@ -24,7 +24,7 @@ KiCad-kopplat AI-verktyg).
 | 5V | ESP32 5V → reläspole |
 | 3V3 | ESP32 3V3 → MCP41010 pin 8 |
 | GND | allt gemensamt incl. J1/J2/J3 pin 2 och RVA givar-GND |
-| GPIO4/18/23 | MCP41010 CS/SCK/SI (pin 1/2/3) |
+| GPIO4/18/17 | MCP41010 CS/SCK/SI (pin 1/2/3) — GPIO17, INTE GPIO23 (finns ej på ESP32-S3) |
 | QAC_A | MCP41010 PA+PW+PB (6+5+7), R_p ena sida, J1 pin 1, relä NO |
 | QAC_B | R_p andra sida, GND |
 | SKYDD_A | 1N4007 katod→QAC_A, anod→3V3 (klämmer överspänning) + 1N4007 anod→GND, katod→QAC_A (klämmer underspänning) |
