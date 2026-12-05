@@ -130,6 +130,33 @@ v0.23 (1/12 2026, eco-läge: schema i ET, optimal start, felsäker fallback):
   eta_s, deadline_iso + discovery-sensor "Erik Tune Nästa mål".
 - KRAV: v0.22 (settle-frysen) - alla schemabyten fryser bias-lärandet
   i 2 h, så ingen transient matar band-minnet.
+
+v0.24 (5/12 2026, efter kodgranskning inför ESP32-injektorn):
+- ESP32-KONTRAKT: nytt topic erik-tune/inject/json (retain, QoS1) varje
+  cykel: {"temp_c", "influence_c", "mode", "ts", "seq", "valid_s"}.
+  Tidsstämpel + löpnummer gör att ESP32:n kan avgöra om värdet är FÄRSKT
+  (även efter omstart, då retained-värdet kan vara gammalt). Saknas ute-
+  temp eller är publicering av, skickas temp_c = null => ESP32 släpper
+  reläet direkt. heartbeat "online" publiceras nu varje cykel (inte bara
+  vid connect), så den följer att control_loop faktiskt lever.
+- KÖLDFAKTORTERMEN: vindtillägget räknas som Open-Meteos köldfaktor minus
+  Open-Meteos EGEN temperatur och läggs på den lokala ute-tempen. Tidigare
+  jämfördes OM-köldfaktorn med lokal givare: 2 C lokalt mot -1 C i OM-
+  cellen gav -1,5 C influence helt utan vind (gain 0,5).
+- ENGÅNGSSCHEMA: släpps vid "switch" även när setpointen redan är målet.
+  Tidigare låg det kvar och gav en falsk FELSAKER FALLBACK 2 h efter
+  deadline (t.ex. nattmål 19 C höjt till 23 C).
+- _next_deadline_ts använder sin now-parameter även för dagliga tider
+  (ren funktion, testbar oberoende av klockan).
+- KONFIG: lås (_cfg_lock) kring mutation och skrivning, fsync + config.bak.
+  En oläsbar config.json (strömavbrott på SD-kort) faller tillbaka på .bak
+  i stället för att krascha vid start.
+- OPEN-METEO-FALLBACK: ute-temp interpoleras linjärt mellan timvärdena i
+  stället för timmens startvärde (inga trappsteg på ~1 C vid timskiftet).
+- SÄKERHET: CSRF-vakt - POST och GET /geo/set från en annan webbplats
+  (Origin/Referer mot Host) avvisas med 403. MQTT-lösenordet skrivs inte
+  längre ut i /setup-sidans HTML (tomt fält = oförändrat).
+- SQLite: en commit per cykel (executemany) i stället för en per rad.
 """
 
 import html
@@ -267,10 +294,32 @@ DEFAULT_CONFIG = {
 }
 
 
+# v0.24: ett lås för all mutation och skrivning av CONFIG. MQTT-tråden
+# (handle_cmd), webbtrådarna och control_loop ändrar alla i konfigurationen;
+# utan lås kan json.dumps krocka med en samtidig ändring och två trådar
+# skriva samma .tmp-fil. RLock: save_config får anropas med låset taget.
+_cfg_lock = threading.RLock()
+CONFIG_BAK = CONFIG_PATH.with_suffix(".bak")
+
+
 def load_config() -> dict:
-    if CONFIG_PATH.exists():
-        cfg = json.loads(CONFIG_PATH.read_text())
-    else:
+    """Läs config.json; är den oläsbar (t.ex. tom efter strömavbrott på
+    SD-kort) används config.bak, annars standardvärdena."""
+    cfg = None
+    for path in (CONFIG_PATH, CONFIG_BAK):
+        if not path.exists():
+            continue
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(cfg, dict):
+                raise ValueError("inte ett JSON-objekt")
+            if path != CONFIG_PATH:
+                log(f"VARNING: {CONFIG_PATH.name} oläsbar - använder {path.name}")
+            break
+        except (ValueError, OSError) as exc:
+            log(f"VARNING: kunde inte läsa {path.name}: {exc}")
+            cfg = None
+    if cfg is None:
         cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     # fyll saknade nycklar (framåtkompatibelt)
     def merge(dst, src):
@@ -284,9 +333,27 @@ def load_config() -> dict:
 
 
 def save_config(cfg) -> None:
-    tmp = CONFIG_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
-    tmp.replace(CONFIG_PATH)
+    """Atomisk, strömavbrottssäker skrivning: tmp + fsync, föregående
+    version sparas som config.bak, sedan byts filen. Under _cfg_lock."""
+    with _cfg_lock:
+        text = None
+        for _ in range(5):   # en tråd som muterar utan lås kan störa dumps
+            try:
+                text = json.dumps(cfg, indent=2, ensure_ascii=False)
+                break
+            except RuntimeError:
+                time.sleep(0.01)
+        if text is None:
+            log("VARNING: config kunde inte serialiseras - inte sparad")
+            return
+        tmp = CONFIG_PATH.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if CONFIG_PATH.exists():
+            os.replace(CONFIG_PATH, CONFIG_BAK)
+        os.replace(tmp, CONFIG_PATH)
 
 
 CONFIG = load_config()
@@ -336,6 +403,18 @@ def log_sample(key: str, value: float) -> None:
     with _db_lock:
         _db.execute("INSERT OR REPLACE INTO samples VALUES (?,?,?)",
                     (int(time.time()), key, float(value)))
+        _db.commit()
+
+
+def log_samples(values: dict) -> None:
+    """v0.24: hela cykelns mätvärden i EN transaktion (en commit per minut
+    i stället för ~12): färre fsync mot Pi:ns SD-kort."""
+    if not values:
+        return
+    ts = int(time.time())
+    rows = [(ts, k, float(v)) for k, v in values.items() if v is not None]
+    with _db_lock:
+        _db.executemany("INSERT OR REPLACE INTO samples VALUES (?,?,?)", rows)
         _db.commit()
 
 
@@ -527,6 +606,18 @@ def handle_cmd(client, msg) -> None:
     """MQTT-kommandon (t.ex. från HA): cmd/offset <- tal, cmd/mode <- shadow|active."""
     payload = msg.payload.decode("utf-8", "replace").strip()
     sub = msg.topic[len("erik-tune/cmd/"):]
+    with _cfg_lock:          # v0.24: MQTT-tråden muterar CONFIG under lås
+        changed = _apply_cmd(sub, payload)
+        if changed:
+            save_config(CONFIG)
+    if changed:
+        publish_state(client)
+        log(f"MQTT-kommando: {sub} = {payload}")
+
+
+def _apply_cmd(sub: str, payload: str) -> bool:
+    """Tillämpa ett cmd/-kommando på CONFIG. True om något ändrades.
+    Anropas med _cfg_lock taget."""
     changed = False
     if sub == "offset":
         try:
@@ -567,10 +658,7 @@ def handle_cmd(client, msg) -> None:
             CONFIG["auto"]["next_target"] = spec
             log(f"MQTT-kommando: next_target {spec}")
             changed = True
-    if changed:
-        save_config(CONFIG)
-        publish_state(client)
-        log(f"MQTT-kommando: {sub} = {payload}")
+    return changed
 
 
 def publish_state(client=None) -> None:
@@ -757,11 +845,26 @@ def poll_weather():
     kold_h = kold_series[h_i]
     kold_drop = round(kold_h - kold, 1)
     rad_h = h["shortwave_radiation"][h_i]    # sol pa samma horisont
+    # v0.24: tidpunkter (epoch) för nu-timmen och de två närmaste, så att
+    # current_ute kan interpolera i stället för att hoppa vid timskiftet.
+    temp_points = []
+    try:
+        tzinfo = ZoneInfo(cfg.get("tz") or "Europe/Stockholm")
+    except Exception:
+        tzinfo = ZoneInfo("UTC")
+    for i in range(idx, min(idx + 3, len(times))):
+        try:
+            t_ep = datetime.fromisoformat(times[i]).replace(
+                tzinfo=tzinfo).timestamp()
+            temp_points.append((t_ep, temps[i]))
+        except (TypeError, ValueError):
+            break
 
     with _lock:
         _state["last_weather_ok"] = time.time()
         _state["weather"] = {
             "ts": time.time(), "temp_c": temp, "wind_kmh": wind,
+            "temp_points": temp_points,
             "koldfaktor_c": kold, "solar_wm2": rad, "cloud_cover": cc,
             "forecast_temp_c": t_h, "forecast_drop_c": drop,
             "forecast_koldfaktor_c": kold_h, "forecast_solar_wm2": rad_h,
@@ -853,8 +956,19 @@ def current_ute():
     with _lock:
         w = _state["weather"]
     if w and time.time() - w["ts"] < 4000:
-        return w["temp_c"]
+        return interp_weather_temp(w, time.time())
     return None
+
+
+def interp_weather_temp(w, now):
+    """REN FUNKTION (v0.24): Open-Meteos timtemperatur linjärt interpolerad
+    till 'now' ur w["temp_points"] [(epoch, C), ...]. Utan punkter (äldre
+    väder-dict) eller utanför intervallet: timmens värde w["temp_c"]."""
+    pts = w.get("temp_points") or []
+    for (t0, v0), (t1, v1) in zip(pts, pts[1:]):
+        if t0 <= now <= t1 and t1 > t0 and v0 is not None and v1 is not None:
+            return round(v0 + (v1 - v0) * (now - t0) / (t1 - t0), 2)
+    return w.get("temp_c")
 
 
 def clip_inject(v, p):
@@ -881,9 +995,16 @@ def compute_inject(ute, w=None, p=None):
         p = CONFIG["injector"]
     inject = float(p["offset_c"])
 
+    # v0.24: vindtillägget är OM-köldfaktorn minus OM:s EGEN temperatur
+    # (ren vindeffekt), lagd på den lokala ute-tempen. Att jämföra OM-
+    # köldfaktorn med den lokala givaren blandade in skillnaden givare/
+    # modellcell som "vind". Äldre väder-dict utan temp_c: gamla beteendet.
     kold = w.get("koldfaktor_c")
-    if kold is not None and kold < ute:
-        inject += float(p["koldfaktor_gain"]) * (kold - ute)  # kyliga halvan
+    if kold is not None:
+        ref = w.get("temp_c")
+        wind = kold - (ref if ref is not None else ute)
+        if wind < 0:
+            inject += float(p["koldfaktor_gain"]) * wind  # kyliga halvan
 
     rad = w.get("solar_wm2") or 0.0
     inject += float(p["solar_gain"]) * rad / 100.0
@@ -992,7 +1113,7 @@ def _next_deadline_ts(spec, tz_name, now):
     if at:
         try:
             h, m = str(at).split(":")
-            loc = datetime.now(tz)
+            loc = datetime.fromtimestamp(float(now), tz)   # v0.24: ren funktion
             cand = loc.replace(hour=int(h), minute=int(m),
                                second=0, microsecond=0)
             if cand <= loc:
@@ -1227,7 +1348,64 @@ def apply_regulation(inject_c, reg, ute, p):
     return inject_c, round(inject_c - ute, 2)
 
 
+def run_schedule(a, kold, room_c, now, tz_name):
+    """v0.23-schemat utfört på auto-config a (MUTERAS; sparas vid ändring).
+    Returnerar (deadline_ts, eta_s) för publiceringen.
+    v0.24: ett engångsschema släpps vid "switch" ÄVEN när setpointen redan
+    är målet - annars låg det kvar och gav falsk fallback efter grace."""
+    nt = a.get("next_target")
+    if not nt:
+        return None, None
+    action, nt_ts, nt_eta = evaluate_next_target(a, nt, kold, room_c, now,
+                                                 tz_name)
+    changed = False
+    if action == "switch":
+        if abs(float(a["setpoint_c"]) - float(nt["target_c"])) > 0.05:
+            old_sp = a["setpoint_c"]
+            a["setpoint_c"] = float(nt["target_c"])
+            a["setpoint_ts"] = int(now)
+            changed = True
+            log(f"schemabyte: setpoint {old_sp} -> {a['setpoint_c']} "
+                f"(mål {nt.get('target_c')} @ "
+                f"{nt.get('at') or nt.get('deadline')}, eta "
+                f"{int((nt_eta or 0) / 60)} min)")
+        if "deadline" in nt:
+            a["next_target"] = None   # engång: släppt efter bruk
+            changed = True
+    elif action == "fallback":
+        a["next_target"] = None
+        fb = float(a.get("fallback_target_c", 23.0))
+        if float(a["setpoint_c"]) < fb - 0.5:
+            a["setpoint_c"] = fb
+            a["setpoint_ts"] = int(now)
+        log("FELSAKER FALLBACK: engångs-deadline passerad utan "
+            f"nytt mål - schemat släppt, setpoint "
+            f"{a['setpoint_c']} (fallback_target_c {fb}). "
+            "Kolla HA/automationen!")
+        changed = True
+    elif action == "drop":
+        a["next_target"] = None
+        log("next_target släppt: ogiltigt schema i config")
+        changed = True
+    if changed:
+        save_config(CONFIG)               # schema + mål består omstart
+    return nt_ts, nt_eta
+
+
+def inject_payload(inject_c, influence_c, mode, now, seq, publish_on=True):
+    """REN FUNKTION (v0.24): ESP32-kontraktet på erik-tune/inject/json.
+    temp_c = None betyder "styr inte" (ingen ute-temp, eller publicering
+    av): ESP32:n släpper reläet direkt. valid_s = hur länge värdet gäller;
+    ESP32:n ska behandla ts + valid_s < nu som utgånget (vakthund)."""
+    ok = publish_on and inject_c is not None
+    return {"temp_c": inject_c if ok else None,
+            "influence_c": influence_c if ok else None,
+            "mode": mode, "ts": int(now), "seq": int(seq),
+            "valid_s": 3 * CYCLE_S}
+
+
 def control_loop():
+    seq = 0
     while True:
         try:
             with _lock:
@@ -1276,52 +1454,23 @@ def control_loop():
                            int(a.get("slope_window_s", 2700)))
             ar_hist = read_series("indoor_temp_c", hist_win)
             t1_hist = read_series("t1_c", 3600)
-            # v0.23: eco-schemat körs FÖRE regulatorn (den ska se nya målet)
-            # och före settle-beräkningen (bytet slår själv på klockan).
-            nt = a.get("next_target")
-            nt_ts, nt_eta = None, None
-            if nt:
+            # v0.24: schemat och regulatorn muterar CONFIG["auto"] => under
+            # _cfg_lock, så att MQTT-/webbtrådar inte ändrar samtidigt.
+            with _cfg_lock:
+                # v0.23: eco-schemat körs FÖRE regulatorn (den ska se nya
+                # målet) och före settle-beräkningen (bytet slår på klockan).
                 room_now = indoor[1] if indoor else None
-                action, nt_ts, nt_eta = evaluate_next_target(
-                    a, nt, kold, room_now, time.time(),
-                    CONFIG["location"].get("tz"))
-                if action == "switch" and abs(
-                        float(a["setpoint_c"]) - float(nt["target_c"])) > 0.05:
-                    old_sp = a["setpoint_c"]
-                    a["setpoint_c"] = float(nt["target_c"])
-                    a["setpoint_ts"] = int(time.time())
-                    if "deadline" in nt:
-                        a["next_target"] = None   # engång: släppt efter bruk
-                    log(f"schemabyte: setpoint {old_sp} -> {a['setpoint_c']} "
-                        f"(mål {nt.get('target_c')} @ "
-                        f"{nt.get('at') or nt.get('deadline')}, eta "
-                        f"{int((nt_eta or 0) / 60)} min)")
-                    save_config(CONFIG)              # schema + mål består
-                elif action == "fallback":
-                    a["next_target"] = None
-                    fb = float(a.get("fallback_target_c", 23.0))
-                    if float(a["setpoint_c"]) < fb - 0.5:
-                        a["setpoint_c"] = fb
-                        a["setpoint_ts"] = int(time.time())
-                    log("FELSAKER FALLBACK: engångs-deadline passerad utan "
-                        f"nytt mål - schemat släppt, setpoint "
-                        f"{a['setpoint_c']} (fallback_target_c {fb}). "
-                        "Kolla HA/automationen!")
-                    save_config(CONFIG)
-                elif action == "drop":
-                    a["next_target"] = None
-                    log("next_target släppt: ogiltigt schema i config")
-                    save_config(CONFIG)
-            # v0.22: shadow-/settle-frysen behöver veta (a) vilket läge ET
-            # kör i och (b) hur länge sedan börvärdet ändrades (setpoint_ts
-            # sätts i handle_cmd/schemabytet; None = okänt = ingen settle-frys).
-            sp_ts = a.get("setpoint_ts")
-            setpoint_age_s = (time.time() - sp_ts) if sp_ts else None
-            reg, dirty = auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh,
-                                       time.time(), last_learn,
-                                       tapflow=tapflow, t1_hist=t1_hist,
-                                       mode=CONFIG["injector"].get("mode"),
-                                       setpoint_age_s=setpoint_age_s)
+                nt_ts, nt_eta = run_schedule(a, kold, room_now, time.time(),
+                                             CONFIG["location"].get("tz"))
+                # v0.22: shadow-/settle-frysen behöver veta (a) vilket läge
+                # ET kör i och (b) hur länge sedan börvärdet ändrades.
+                sp_ts = a.get("setpoint_ts")
+                setpoint_age_s = (time.time() - sp_ts) if sp_ts else None
+                reg, dirty = auto_regulate(a, indoor, ar_hist, kold, pw,
+                                           flow_lh, time.time(), last_learn,
+                                           tapflow=tapflow, t1_hist=t1_hist,
+                                           mode=CONFIG["injector"].get("mode"),
+                                           setpoint_age_s=setpoint_age_s)
             if reg is not None:
                 with _lock:
                     _state["last_learn"] = reg["learn_ts"]
@@ -1412,6 +1561,7 @@ def control_loop():
                 client.publish("erik-tune/next_target/json", "",
                                retain=True, qos=1)
 
+            batch = {}   # v0.24: cykelns mätvärden, EN commit i slutet
             if inject_c is not None and reg is not None:
                 inject_c, influence_c = apply_regulation(
                     inject_c, reg, ute_now, p)
@@ -1419,18 +1569,19 @@ def control_loop():
                                retain=True, qos=1)
                 client.publish("erik-tune/room/bor_c", reg["bor_c"],
                                retain=True, qos=1)
-                log_sample("ar_c", reg["ar_c"])   # display/marsdata; regulatorn
-                log_sample("err_c", reg["err"])     # läser RÅ indoor_temp_c
+                batch["ar_c"] = reg["ar_c"]    # display/marsdata; regulatorn
+                batch["err_c"] = reg["err"]    # läser RÅ indoor_temp_c
                 if dirty:   # bands/p_bal uppdaterat: minnet består omstarten
                     save_config(CONFIG)
                 with _lock:
                     _state["last_reg"] = reg
+            publish_on = CONFIG["publish"].get("inject") == "on"
             if inject_c is not None:
                 with _lock:
                     _state["inject_c"] = inject_c
                     _state["influence_c"] = influence_c
                     _state["last_calc"] = time.time()
-                if CONFIG["publish"].get("inject") == "on":
+                if publish_on:
                     client.publish("erik-tune/inject/temp_c", inject_c,
                                    retain=True, qos=1)
                     client.publish("erik-tune/influence/c", influence_c,
@@ -1440,12 +1591,20 @@ def control_loop():
                 client.publish("erik-tune/offset/c",
                                CONFIG["injector"]["offset_c"],
                                retain=True, qos=1)
-                log_sample("inject_c", inject_c)
-                log_sample("influence_c", influence_c)
+                batch["inject_c"] = inject_c
+                batch["influence_c"] = influence_c
+            # v0.24: ESP32-kontraktet varje cykel, även utan värde (temp_c
+            # null => ESP32 släpper reläet), med tidsstämpel och löpnummer.
+            seq += 1
+            client.publish("erik-tune/inject/json", json.dumps(inject_payload(
+                inject_c, influence_c, CONFIG["injector"]["mode"],
+                time.time(), seq, publish_on)), retain=True, qos=1)
+            client.publish("erik-tune/heartbeat", "online", retain=True, qos=1)
             for role in ROLES:
                 val = get_sample(role)
                 if val is not None:
-                    log_sample(role, val)
+                    batch[role] = val
+            log_samples(batch)
             log_energy_hour()
             HEARTBEAT_FILE.write_text(str(int(time.time())))
         except Exception:
@@ -1459,6 +1618,40 @@ def control_loop():
 # ---------------------------------------------------------------------------
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+# v0.24: CSRF-vakt. Gränssnittet saknar inloggning (LAN-internt), så en
+# webbsida från internet som öppnas i en webbläsare på LAN:et kunde annars
+# POSTa till /offset, /setpoint m.fl. och ändra värmen. Webbläsare skickar
+# Origin (POST) eller Referer; matchar värden inte Host avvisas begäran.
+# Saknas båda (curl, skript) släpps POST igenom; det tillståndsändrande
+# GET /geo/set kräver däremot en Referer från den egna sidan.
+_UNSAFE_GET = {"/geo/set"}
+
+
+def same_origin(headers) -> "bool | None":
+    """REN FUNKTION: True/False om Origin/Referer matchar Host, None om
+    webbläsaren inte skickade någon av dem."""
+    host = (headers.get("host") or "").lower()
+    src = headers.get("origin") or headers.get("referer") or ""
+    if not src:
+        return None
+    return urllib.parse.urlsplit(src).netloc.lower() == host and bool(host)
+
+
+async def csrf_guard(request, call_next):
+    path = request.url.path
+    if request.method == "POST" or path in _UNSAFE_GET:
+        ok = same_origin(request.headers)
+        if ok is False or (ok is None and path in _UNSAFE_GET):
+            log_change("csrf", f"CSRF-vakt: avvisade {request.method} {path}"
+                       f" (Origin/Referer {request.headers.get('origin') or request.headers.get('referer')})")
+            return HTMLResponse("403: begäran kom inte från Erik Tunes egna "
+                                "sidor", status_code=403)
+    return await call_next(request)
+
+
+if hasattr(app, "middleware"):          # teststubben saknar middleware
+    app.middleware("http")(csrf_guard)
 
 # v0.20: mobil-först, Ngenic Tune-inspirerat mörkt tema (guldaccent).
 CSS = """
@@ -1630,7 +1823,7 @@ gårdsprognos (microklimat, höjd över havet).</p>
 <label>Host</label><input name="host" value="{{cfg['mqtt']['host']}}" placeholder="192.168.1.10">
 <label>Port</label><input name="port" value="{{cfg['mqtt']['port']}}">
 <label>Användare (frivilligt)</label><input name="user" value="{{cfg['mqtt']['user']}}">
-<label>Lösenord (frivilligt)</label><input name="passw" type="password" value="{{cfg['mqtt']['pass']}}">
+<label>Lösenord (frivilligt)</label><input name="passw" type="password" value="" autocomplete="new-password" placeholder="{{ '(sparat - lämna tomt för oförändrat)' if cfg['mqtt']['pass'] else '' }}">
 <label>Topicutforskare (prenumerera på alla topics)</label>
 <select name="explorer">
  <option value="on" {{ex1}}>on: listar allt som publiceras under /topics</option>
@@ -2087,8 +2280,9 @@ async def topics_use(request: Request):
     f = await request.form()
     role, topic = f.get("role", ""), f.get("topic", "").strip()
     if role in ROLES and topic:
-        CONFIG["topics"][role] = topic
-        save_config(CONFIG)
+        with _cfg_lock:
+            CONFIG["topics"][role] = topic
+            save_config(CONFIG)
         _mqtt_rebuild.set()  # prenumerera om med den nya rollkopplingen
         log(f"rollkoppling: {role} <- {topic}")
     return RedirectResponse("/setup", status_code=303)
@@ -2120,32 +2314,41 @@ def geo_search(q: str = ""):
 @app.get("/geo/set")
 def geo_set(lat: float = 0.0, lon: float = 0.0, tz: str = "", name: str = ""):
     if -90 <= lat <= 90 and -180 <= lon <= 180:
-        CONFIG["location"]["lat"] = lat
-        CONFIG["location"]["lon"] = lon
-        CONFIG["location"]["place"] = name or f"{lat}, {lon}"
-        # tidszonen styr både Open-Meteos tidsstämplar och _now_label:
-        # index i prognosserien blir rätt oavsett containerns TZ
-        tz = (tz or "").strip()
-        if tz:
-            try:
-                ZoneInfo(tz)   # ogiltig tidszon förkastas tyst
-                CONFIG["location"]["tz"] = tz
-            except Exception:
-                pass
-        save_config(CONFIG)
+        with _cfg_lock:
+            CONFIG["location"]["lat"] = lat
+            CONFIG["location"]["lon"] = lon
+            CONFIG["location"]["place"] = name or f"{lat}, {lon}"
+            # tidszonen styr både Open-Meteos tidsstämplar och _now_label:
+            # index i prognosserien blir rätt oavsett containerns TZ
+            tz = (tz or "").strip()
+            if tz:
+                try:
+                    ZoneInfo(tz)   # ogiltig tidszon förkastas tyst
+                    CONFIG["location"]["tz"] = tz
+                except Exception:
+                    pass
+            save_config(CONFIG)
     return RedirectResponse("/setup", status_code=303)
 
 
 def _form_to_config_ports(f):
+    """v0.24: lösenordet visas inte längre i formuläret. Tomt fält med
+    samma användare = behåll lösenordet; tom användare = inget lösenord."""
+    user = f.get("user", "").strip()
+    passw = f.get("passw", "")
+    if not passw and user and user == CONFIG["mqtt"]["user"]:
+        passw = CONFIG["mqtt"]["pass"]
+    if not user:
+        passw = ""
     mqtt_changed = any([
         f.get("host", "") != CONFIG["mqtt"]["host"],
         f.get("port", str(CONFIG["mqtt"]["port"])) != str(CONFIG["mqtt"]["port"]),
-        f.get("user", "") != CONFIG["mqtt"]["user"],
-        f.get("passw", "") != CONFIG["mqtt"]["pass"]])
+        user != CONFIG["mqtt"]["user"],
+        passw != CONFIG["mqtt"]["pass"]])
     CONFIG["mqtt"].update({"host": f.get("host", "").strip(),
                            "port": int(f.get("port") or 1883),
-                           "user": f.get("user", "").strip(),
-                           "pass": f.get("passw", "")})
+                           "user": user,
+                           "pass": passw})
     return mqtt_changed
 
 
@@ -2153,6 +2356,15 @@ def _form_to_config_ports(f):
 async def setup_post(request: Request):
     global CONFIG
     f = await request.form()
+    with _cfg_lock:
+        mqtt_changed = _setup_apply(f)
+    if mqtt_changed:
+        _mqtt_rebuild.set()
+    return RedirectResponse("/", status_code=303)
+
+
+def _setup_apply(f) -> bool:
+    """/setup-formuläret till CONFIG (anropas under _cfg_lock)."""
     mqtt_changed = _form_to_config_ports(f)
     ex = "off" if f.get("explorer") == "off" else "on"
     if ex != CONFIG["mqtt"].get("explorer", "on"):
@@ -2169,9 +2381,7 @@ async def setup_post(request: Request):
     if CONFIG["topics"] != old_topics:
         mqtt_changed = True   # nya rollkopplingar: prenumerera om NU
     save_config(CONFIG)
-    if mqtt_changed:
-        _mqtt_rebuild.set()
-    return RedirectResponse("/", status_code=303)
+    return mqtt_changed
 
 
 def bands_and_status():
@@ -2226,6 +2436,13 @@ def tune_get():
 async def tune_post(request: Request):
     global CONFIG
     f = await request.form()
+    with _cfg_lock:
+        _tune_apply(f)
+    return RedirectResponse("/tuning", status_code=303)
+
+
+def _tune_apply(f) -> None:
+    """/tuning-formuläret till CONFIG (anropas under _cfg_lock)."""
     i = CONFIG["injector"]
     i["mode"] = "active" if f.get("mode") == "active" else "shadow"
     for k in ("offset_c", "pre_gain", "koldfaktor_gain", "solar_gain"):
@@ -2242,19 +2459,22 @@ async def tune_post(request: Request):
         _mqtt_rebuild.set()   # oppublicera discovery: ny horisont i namnen
     CONFIG["publish"]["inject"] = "off" if f.get("pub") == "off" else "on"
     save_config(CONFIG)
-    return RedirectResponse("/tuning", status_code=303)
 
 
 @app.post("/offset")
 async def offset_post(request: Request):
-    """Snabbjustering av Påverkan från dashboarden (samma som HA-slidern)."""
+    """Snabbjustering av Påverkan från dashboarden (samma som HA-slidern).
+    v0.24: samma väg som MQTT-kommandot (lås, sparning, publicering)."""
     f = await request.form()
     try:
         v = round(float(f.get("v")), 2)
         if -30 <= v <= 30:
-            CONFIG["injector"]["offset_c"] = v
-            save_config(CONFIG)
-            publish_state()
+            with _cfg_lock:
+                changed = _apply_cmd("offset", str(v))
+                if changed:
+                    save_config(CONFIG)
+            if changed:
+                publish_state()
     except (TypeError, ValueError):
         pass  # ogiltig inmatning ignoreras, värdet behålls
     return RedirectResponse("/", status_code=303)
@@ -2262,13 +2482,17 @@ async def offset_post(request: Request):
 
 @app.post("/setpoint")
 async def setpoint_post(request: Request):
-    """Bör-värde (mål rumstemperatur) från dashboarden."""
+    """Bör-värde (mål rumstemperatur) från dashboarden.
+    v0.24: samma väg som cmd/setpoint - settle-klockan startas och ett
+    aktivt schema rensas (manuellt vinner), precis som från HA."""
     f = await request.form()
     try:
         v = round(float(f.get("v")), 1)
         if 5 <= v <= 30:
-            CONFIG["auto"]["setpoint_c"] = v
-            save_config(CONFIG)
+            with _cfg_lock:
+                changed = _apply_cmd("setpoint", str(v))
+                if changed:
+                    save_config(CONFIG)
             publish_state()
             log(f"börvärde = {v} C (webben)")
     except (TypeError, ValueError):
@@ -2279,9 +2503,10 @@ async def setpoint_post(request: Request):
 @app.post("/auto")
 async def auto_post():
     """Slå på/av självlärande rumsreglering."""
-    CONFIG["auto"]["enabled"] = (
-        "off" if CONFIG["auto"].get("enabled") == "on" else "on")
-    save_config(CONFIG)
+    with _cfg_lock:
+        CONFIG["auto"]["enabled"] = (
+            "off" if CONFIG["auto"].get("enabled") == "on" else "on")
+        save_config(CONFIG)
     log(f"självlärande reglering: {CONFIG['auto']['enabled'].upper()}")
     return RedirectResponse("/tuning", status_code=303)
 

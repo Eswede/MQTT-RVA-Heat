@@ -125,6 +125,23 @@ port-forward it and never expose the proxy publicly.
 | `erik-tune/room/ar_c` | float, retain | Regulator's filtered room temp (30-min mean) |
 | `erik-tune/room/bor_c` | float, retain | The setpoint the regulator aims at |
 | `erik-tune/next_target/json` | JSON, retain | The active eco schedule: `{"target_c": 23.0, "at": "05:30", "eta_s": 4500, "deadline_iso": "..."}`; empty payload = no schedule |
+| `erik-tune/inject/json` | JSON, retain, QoS 1, every cycle (v0.24) | **The ESP32 contract**: `{"temp_c": 4.25, "influence_c": -1.0, "mode": "active", "ts": 1796400000, "seq": 812, "valid_s": 180}`. `temp_c: null` = do not drive (no outdoor temperature, or publishing off) |
+
+### ESP32 injector rules (v0.24)
+
+The injector must only switch to the faked sensor when **all** of these hold,
+and otherwise release the relay (real sensor connected):
+
+1. a message on `erik-tune/inject/json` has been *received* within `valid_s`
+   seconds (watchdog on arrival time; a retained value after a reboot does
+   not count until a new `seq` arrives),
+2. `mode == "active"`,
+3. `temp_c` is not `null`,
+4. `erik-tune/heartbeat` is not `offline` (LWT).
+
+Clamp `temp_c` to the hardware range (the QAC31 injector covers +20 … −35 °C).
+`heartbeat` is re-published every cycle since v0.24, so it also tracks a
+stalled control loop, but the arrival-time watchdog above is the primary guard.
 
 Command topics (from HA, a slider or `mosquitto_pub`; all retained on the Erik Tune side via saved config):
 
@@ -311,6 +328,13 @@ tests run on a bare Python with no extra packages.
 
 - The web UI has **no authentication**: keep it LAN-only, never port-forward.
   Use a VPN (e.g. Tailscale/WireGuard) for remote access.
+- **CSRF guard (v0.24)**: POSTs and `GET /geo/set` whose `Origin`/`Referer`
+  does not match the `Host` header are rejected with 403, so a web page from
+  the internet cannot change your heating through a browser on the LAN.
+  Behind a reverse proxy, forward the original `Host` header
+  (nginx: `proxy_set_header Host $host;`, Caddy does this by default).
+- The MQTT password is no longer echoed into the `/setup` page; leave the
+  field empty to keep the stored password.
 - `shadow` is the default mode. Nothing controls your heating until the
   downstream hardware (and you) say so.
 
