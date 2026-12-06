@@ -346,3 +346,9 @@ tests run on a bare Python with no extra packages.
 ## License
 
 [MIT](LICENSE)
+
+## Kommande v0.27 (förberett)
+
+- `docker-compose.yml` har nu `healthcheck` mot `/healthz` (se `(healthy)` i `docker ps`)
+- CI kompilerar även `firmware/` (PlatformIO, compile-only) och lintar `regulator.py`
+- Granskningspunkter #5/#7/#8/#9 ingår redan i v0.26 (PR #7/#8)

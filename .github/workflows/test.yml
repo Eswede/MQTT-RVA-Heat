@@ -17,7 +17,20 @@ jobs:
           python -m pip install -r requirements.txt -r requirements-dev.txt
       - name: Kor testsviten
         run: python -m pytest tests/ -q
-      - name: Syntaxkontroll app.py
-        run: python -m py_compile app.py
+      - name: Syntaxkontroll app.py + regulator.py
+        run: python -m py_compile app.py regulator.py
       - name: Lint (ruff, E9+F enligt pyproject.toml)
-        run: ruff check app.py tests/
+        run: ruff check app.py regulator.py tests/
+
+  firmware-compile:   # v0.27: ESP32-firmware kompileras i CI (flashning kräver
+                      # alltid Arduino IDE pga N32R16:s OPI-eFuse)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Installera PlatformIO
+        run: python -m pip install platformio
+      - name: Kompilera firmware (ingen upload)
+        run: pio run -d firmware

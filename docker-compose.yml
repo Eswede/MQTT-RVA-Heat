@@ -9,3 +9,10 @@ services:
       - ./data:/data
     environment:
       - TZ=Europe/Stockholm
+    healthcheck:   # v0.27: docker ps visar (healthy) när webben svarar
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 20s
