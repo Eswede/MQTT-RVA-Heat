@@ -1,0 +1,529 @@
+"""Erik Tune v0.26: regulator.py - RENA, testbara funktioner (ingen MQTT/DB/webb).
+
+Flyttade hit från app.py vid uppdelningen (granskningspunkt #9):
+  väder/interpolation, ESP32-status (parse/stale/chip), inject-beräkning,
+  koldfaktorband, eco-schema (next_target/k_upp), auto_regulate, apply_regulation,
+  prune_seen (topicutforskaren).
+
+app.py importerar dessa (`from regulator import ...`), så både app.* och
+testerna fortsätter fungera oförändrade. Enda skillnaden: compute_inject
+kräver explicit p här; app.py har en wrapper som defaultar till CONFIG.
+"""
+
+import json
+import re
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+
+def prune_seen(seen, now, window_s):
+    """REN FUNKTION (v0.26, granskningspunkt #8): gallra topics som inte setts
+    inom f\u00f6nstret window_s. window_s <= 0 = avst\u00e4ngd (beh\u00e5ll alla).
+    Returnerar antal borttagna."""
+    w = float(window_s or 0)
+    if w <= 0:
+        return 0
+    old = [t for t, d in seen.items() if now - float(d.get("ts") or 0) > w]
+    for t in old:
+        seen.pop(t, None)
+    return len(old)
+
+
+def interp_weather_temp(w, now):
+    """REN FUNKTION (v0.24): Open-Meteos timtemperatur linjärt interpolerad
+    till 'now' ur w["temp_points"] [(epoch, C), ...]. Utan punkter (äldre
+    väder-dict) eller utanför intervallet: timmens värde w["temp_c"]."""
+    pts = w.get("temp_points") or []
+    for (t0, v0), (t1, v1) in zip(pts, pts[1:]):
+        if t0 <= now <= t1 and t1 > t0 and v0 is not None and v1 is not None:
+            return round(v0 + (v1 - v0) * (now - t0) / (t1 - t0), 2)
+    return w.get("temp_c")
+
+
+def fresh_weather(w, now, max_age_s):
+    """REN FUNKTION (v0.25): väder-dict om färsk, annars {} så att
+    köldfaktor-/sol-/prognostermerna blir 0 i compute_inject."""
+    if w and now - float(w.get("ts") or 0) <= float(max_age_s):
+        return w
+    return {}
+
+
+def parse_esp32_status(payload):
+    """REN FUNKTION (v0.26): tolka erik-tune/esp32/status-JSON från
+    ESP32-injektorn. Returnerar dict med kända fält, eller None vid
+    ogiltig payload. Okända/extra fält ignoreras."""
+    try:
+        d = json.loads(payload.decode("utf-8")
+                       if isinstance(payload, (bytes, bytearray)) else payload)
+    except Exception:
+        return None
+    if not isinstance(d, dict):
+        return None
+    out = {}
+    if isinstance(d.get("relay"), bool):
+        out["relay"] = d["relay"]
+    for k in ("temp_applied_c", "r_target_ohm", "r_code_ohm", "r_ab", "r_w",
+              "rssi", "uptime_s"):
+        v = d.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[k] = v
+    for k in ("code", "seq_seen"):
+        v = d.get(k)
+        if isinstance(v, int) and not isinstance(v, bool):
+            out[k] = v
+    if isinstance(d.get("reason"), str):
+        out["reason"] = d["reason"]
+    if isinstance(d.get("ntp"), bool):
+        out["ntp"] = d["ntp"]
+    return out
+
+
+ESP32_STATUS_MAX_AGE_S = 150.0   # ESP32 publicerar status var 30:e sekund
+
+
+def injector_stale(esp32, now, max_age_s=ESP32_STATUS_MAX_AGE_S):
+    """REN FUNKTION (v0.26): True om ESP32-injektorn inte går att lita på
+    just nu -> regulatorn ska frysa bias-inlärningen (granskningspunkt #5).
+    Ingen status mottagen alls (ts saknas) = ingen injector i drift = False.
+    Annars: status äldre än max_age_s, eller LWT är "offline"."""
+    if not esp32:
+        return False
+    ts = float(esp32.get("ts") or 0)
+    if ts <= 0:
+        return False
+    if now - ts > float(max_age_s):
+        return True
+    return esp32.get("lwt") == "offline"
+
+
+def esp32_chip(esp32, now, max_age_s=ESP32_STATUS_MAX_AGE_S):
+    """REN FUNKTION (v0.26): (label, css-klass) för dashboard-chippen.
+    Ingen status alls -> neutral '-'. Annars PÅ/AV + senaste värde,
+    eller offline/stale."""
+    if not esp32 or not esp32.get("ts"):
+        return "ESP32: -", ""
+    if injector_stale(esp32, now, max_age_s):
+        return ("ESP32: offline/stale"
+                + (f" ({esp32.get('lwt')})" if esp32.get("lwt") else ""), "warn")
+    if esp32.get("relay"):
+        t = esp32.get("temp_applied_c")
+        c = esp32.get("code")
+        return (f"ESP32: PÅ {t:.1f} °C"
+                + (f" kod {c}" if c is not None else ""), "ok")
+    r = esp32.get("reason") or "AV"
+    return f"ESP32: AV ({r})", "warn"
+
+
+def clip_inject(v, p):
+    """Klipp till skärningen av [min_inject_c, max_inject_c] och hårdvarans
+    [hw_min_c, hw_max_c] (v0.25), med två decimaler. Saknas hw-gränser
+    används bara mjukvarugränserna (bakåtkompatibelt)."""
+    lo = max(float(p["min_inject_c"]), float(p.get("hw_min_c", -1e9)))
+    hi = min(float(p["max_inject_c"]), float(p.get("hw_max_c", 1e9)))
+    return round(max(lo, min(hi, v)), 2)
+
+
+def compute_inject(ute, w=None, p=None):
+    """
+    REN FUNKTION (testbar utan MQTT/DB): Inject = ute + offset +
+    koldfaktorterm + solterm + prognosterm, klippt.
+      ute: verklig utetemp (None => None, None)
+      w:   väder-dict (koldfaktor_c, solar_wm2, forecast_drop_c)
+      p:   injector-config (offset_c, *_gain, min/max)
+    Med default (alla gains = 0, offset = 0) blir Inject = ute, dvs
+    Influence = 0: man ser tydligt vad man gör när man vrider på parametrarna.
+    OBS tecknet: HÖGRE inject = fejkad VARMARE ute = MINDRE värme till huset.
+    """
+    if ute is None:
+        return None, None
+    w = w or {}
+    if p is None:
+        raise ValueError("compute_inject kraver p her; app.py-wrappen setter default")
+    inject = float(p["offset_c"])
+
+    # v0.24: vindtillägget är OM-köldfaktorn minus OM:s EGEN temperatur
+    # (ren vindeffekt), lagd på den lokala ute-tempen. Att jämföra OM-
+    # köldfaktorn med den lokala givaren blandade in skillnaden givare/
+    # modellcell som "vind". Äldre väder-dict utan temp_c: gamla beteendet.
+    kold = w.get("koldfaktor_c")
+    if kold is not None:
+        ref = w.get("temp_c")
+        wind = kold - (ref if ref is not None else ute)
+        if wind < 0:
+            inject += float(p["koldfaktor_gain"]) * wind  # kyliga halvan
+
+    rad = w.get("solar_wm2") or 0.0
+    inject += float(p["solar_gain"]) * rad / 100.0
+
+    drop = w.get("forecast_drop_c")
+    if drop is not None:
+        inject += float(p["pre_gain"]) * drop  # kallare fram = mer värme nu
+
+    inject += ute
+    inject = clip_inject(inject, p)
+    return inject, round(inject - ute, 2)
+
+
+def _slope_c_h(hist, now, window_s):
+    """Lutning (C/h) på RÅ rumstemp inom fönstret; None om för lite data.
+    Husets tidskonstant är ~48 h: lutningar vida över learn_slope_max_c_h
+    är vädring (fallande) eller kamin/ugn (stigande), inte radiatorreglering."""
+    pts = [(ts, v) for ts, v in (hist or []) if now - ts <= int(window_s)]
+    if len(pts) < 3 or now - pts[0][0] < int(window_s) / 3:
+        return None
+    t0 = pts[0][0]
+    xs = [(ts - t0) / 3600.0 for ts, _ in pts]
+    ys = [v for _, v in pts]
+    n = float(len(xs))
+    mx_ = sum(xs) / n
+    my = sum(ys) / n
+    num = sum((x - mx_) * (y - my) for x, y in zip(xs, ys))
+    den = sum((x - mx_) ** 2 for x in xs)
+    return num / den if den > 1e-9 else 0.0
+
+
+def _t1_netfault(t1_hist, now, drop_c, window_s=3600, flow_lh=None,
+                 flow_gate_lh=20.0):
+    """T1-dipp: senaste T1 ligger mer än drop_c under timmens median (exkl.
+    sista värdet) => returnerar dippen i C, annars None. Nätfel i
+    fjv-nätet (Borlänge 26/11 kl 05: 74 -> 66,5 C) ska inte läras som
+    husets underskott.
+    v0.22: bara när primärflödet överstiger flow_gate_lh. Med EGEN ventil
+    stängd/dämpad kyler stagnerande vatten vid givaren och T1 kollapsar
+    (12°-testet 1/12 10:46: 67,4 -> 38,2 C var vårt eget test, inget
+    nätfel). Borlänge-felet 26/11 hade normalt flöde och triggar vidare."""
+    if flow_lh is not None and flow_lh < float(flow_gate_lh):
+        return None          # egen ventil stängd: stagnationskylning, ej nätfel
+    pts = [(ts, v) for ts, v in (t1_hist or []) if now - ts <= int(window_s)]
+    if len(pts) < 4 or now - pts[0][0] < 1800:
+        return None
+    rest = sorted(v for _, v in pts[:-1])
+    med = rest[len(rest) // 2]
+    dip = med - pts[-1][1]
+    return round(dip, 2) if dip >= float(drop_c) else None
+
+
+# --------------------------------------------------------------------------
+# v0.23: eco-schema - rena funktioner (testbara utan MQTT/DB/loop)
+# --------------------------------------------------------------------------
+
+
+def _parse_next_target(payload_text):
+    """Validera + normalisera cmd/next_target. Dict eller None.
+    {"target_c": 23.0, "at": "05:30"} = dagligen återkommande;
+    {"target_c": 23.0, "deadline": "2026-12-24T05:30"} = engång.
+    Fel (skräp-JSON, mål utanför 5-30, ogiltigt tidslag) => None,
+    anroparen behåller föregående schema."""
+    try:
+        obj = json.loads(payload_text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    try:
+        tc = float(obj.get("target_c"))
+    except (TypeError, ValueError):
+        return None
+    if not 5.0 <= tc <= 30.0:
+        return None
+    at, dl = obj.get("at"), obj.get("deadline")
+    if at is not None:
+        if not isinstance(at, str) or not re.match(r"^\d{1,2}:\d{2}$", at.strip()):
+            return None
+        h, m = at.strip().split(":")
+        if int(h) > 23 or int(m) > 59:
+            return None
+        return {"target_c": round(tc, 1), "at": f"{int(h):02d}:{int(m):02d}"}
+    if dl is not None:
+        if not isinstance(dl, str):
+            return None
+        try:
+            datetime.fromisoformat(dl.strip())
+        except ValueError:
+            return None
+        return {"target_c": round(tc, 1), "deadline": dl.strip()}
+    return None
+
+
+def _next_deadline_ts(spec, tz_name, now):
+    """Nästa förekomst av schemat som epoch. Returnerar (ts, one_shot):
+    (None, False) = inget/ogiltigt schema; (ts, True) = engång (kan ligga i
+    förfluten tid - fallback-logiken avgör); (ts, False) = daglig "at"-tid,
+    alltid i framtiden (nästa förekomst, imorgon om den passerat idag)."""
+    if not isinstance(spec, dict):
+        return None, False
+    try:
+        tz = ZoneInfo(tz_name or "Europe/Stockholm")
+    except Exception:
+        tz = ZoneInfo("UTC")
+    at = spec.get("at")
+    if at:
+        try:
+            h, m = str(at).split(":")
+            loc = datetime.fromtimestamp(float(now), tz)   # v0.24: ren funktion
+            cand = loc.replace(hour=int(h), minute=int(m),
+                               second=0, microsecond=0)
+            if cand <= loc:
+                cand += timedelta(days=1)
+            return cand.timestamp(), False
+        except (ValueError, TypeError):
+            return None, False
+    dl = spec.get("deadline")
+    if dl:
+        try:
+            naive = datetime.fromisoformat(str(dl))
+            if naive.tzinfo is None:
+                naive = naive.replace(tzinfo=tz)
+            return naive.timestamp(), True
+        except ValueError:
+            return None, False
+    return None, False
+
+
+def _k_upp_for(a, kold):
+    """K_upp (K/h) vid en köldfaktor: linjär interpolering i frötabellen
+    a["k_upp". Varmare än tabellen => varmaste bandet, kallare => kallaste
+    (konservativt: längre förvärmning i kyla). Tom tabell => 0.5 K/h."""
+    tab = a.get("k_upp") or {}
+    if not tab:
+        return 0.5
+    pts = sorted((float(k), float(v)) for k, v in tab.items())
+    k = float(kold)
+    if k <= pts[0][0]:
+        return pts[0][1]        # kallare än tabellen: kallaste bandets K/h
+    if k >= pts[-1][0]:
+        return pts[-1][1]      # varmare än tabellen: varmaste bandets K/h
+    for (k0, v0), (k1, v1) in zip(pts, pts[1:]):
+        if k0 <= k <= k1:
+            f = (k - k0) / (k1 - k0) if k1 != k0 else 0.0
+            return v0 + (v1 - v0) * f
+    return pts[-1][1]
+
+
+def evaluate_next_target(a, spec, kold, room_c, now, tz_name):
+    """Beslut för eco-schemat. REN FUNKTION (muterar inget).
+    Returnerar (action, deadline_ts, eta_s):
+      'none'      - avvakta, eta_s = beräknad återhämtning + marginal
+      'switch'    - optimal start NU (eller deadlinen nådd): sätt setpoint
+      'fallback'  - engångs-deadline passerad + grace utan nytt mål: varm
+                    fallback (fallback_target_c) + larm
+      'drop'      - ogiltigt schema i config: släpp tyst
+    eta räknas som max(0, mål - rum) / k_upp[band] + prewarm_margin_s.
+    Rum okänt (None) => eta = marginalen (bytet sker vid deadlinen)."""
+    ts, one_shot = _next_deadline_ts(spec, tz_name, now)
+    if ts is None:
+        return "drop", None, None
+    if one_shot and now > ts + float(a.get("fallback_grace_s", 7200)):
+        return "fallback", ts, None
+    kupp = max(0.05, _k_upp_for(a, kold if kold is not None else 0.0))
+    eta_s = float(a.get("prewarm_margin_s", 900))
+    if room_c is not None:
+        gap = max(0.0, float(spec.get("target_c", 0.0)) - float(room_c))
+        eta_s += gap / kupp * 3600.0
+    if now >= ts or now + eta_s >= ts:
+        return "switch", ts, eta_s
+    return "none", ts, eta_s
+
+
+def learn_k_upp(tab, band, measured_kph, rate=0.2, lo=0.05, hi=3.0):
+    """REN FUNKTION (v0.26, granskningspunkt #7): EMA-uppdatering av
+    k_upp[band] från en uppmätt rumsstigning (K/h). Returnerar det nya
+    klampade värdet, eller None om mätningen är orimlig ( utanför
+    [lo, hi] eller ej numerisk) - då behålls det gamla värdet."""
+    try:
+        m = float(measured_kph)
+    except (TypeError, ValueError):
+        return None
+    if not (lo <= m <= hi):
+        return None
+    old = float((tab or {}).get(str(band), 0.5))
+    return round(max(lo, min(hi, old * (1.0 - rate) + m * rate)), 3)
+
+
+def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
+                  tapflow=None, t1_hist=None, mode=None, setpoint_age_s=None,
+                  injector_stale=False):
+    """
+    REN FUNKTION (testbar utan MQTT/DB): självlärande rumsreglering (är/bör)
+    med P-led på felet + lärt bias per köldfaktorband + snabb effekt-innerslinga.
+
+      a:          auto-config-dict; MUTERAS (bands/p_bal består mellan anrop)
+      indoor:     (ts, value) färskt rumsvärde, eller None
+      ar_hist:    [(ts, value)] RÅ rumstemp-serie inom avg_window_s
+      kold:       köldfaktor (fallboll prognostemp): bandindex
+      pw, flow_lh: fjv-effekt kW / primärflöde l/h; kan vara None. Anroparen
+                  skickar bara FÄRSKA värden (< power_max_age_s).
+      tapflow:    tappvattenflöde m3/h (wmbus), färskt eller None: primär
+                  tappindikator för DHW-grinden (v0.19)
+      t1_hist:    [(ts, value)] RÅ T1-serie senaste timmen, för nätfelsvakten
+      mode:       "shadow"|"active"|None (v0.22): i shadow fryser bias-
+                  lärandet om learn_in_shadow != "on" (felet kan inte stängas)
+      setpoint_age_s: sekunder sedan senaste börvärdesbyte (None = okänt):
+                  inom settle_s fryser även detta bias-lärandet (transienten
+                  efter målbyte är ingen bias-brist)
+      injector_stale: True om ESP32-injektorn är offline/stale (v0.26,
+                  granskningspunkt #5): frys bias-lärandet - om reläet släppt
+                  ligger riktig utetemp på RVA:n och rumsfelet säger inget
+                  om injectorns påverkan
+      now:        epoch-sekunder; last_learn: epoch för senaste lärtillfälle
+    Return: (reg, dirty). reg=None => reglering av / inga färska data.
+    dirty=True <=> bands/p_bal uppdaterats (då sparar control_loop config).
+
+    TECKENKONVENTION (v0.18): POSITIV corr = ÖKA värmebehovet = MER värme.
+    control_loop applicerar den som Inject MINUS corr, eftersom HÖGRE inject
+    = fejkad varmare ute = MINDRE värme till huset (värmekurvan faller).
+    """
+    if a.get("enabled") != "on":
+        return None, False
+    if isinstance(indoor, dict):
+        # samples-post ({"ts", "value", ...}) accepteras: normalisera till
+        # tupeln (ts, value) som resten av funktionen är kontrakterad för.
+        indoor = (indoor.get("ts"), indoor.get("value"))
+    if not indoor or now - indoor[0] > int(a["sample_max_age_s"]):
+        return None, False
+    if kold is None:
+        return None, False
+
+    # Trögt system (tidskonstant ca 48 h): fältfilter = 30-min-medel av RÅ
+    # rumstemp (indoor_temp_c), inte momentanvärden (dörr, spis, sol...) och
+    # INTE det redan filtrerade ar_c-värdet (v0.17:s bugg: rekursivt filter
+    # med mångdubbelt längre eftersläpning). Serien måste täcka minst halva
+    # fönstret (glesa zigbee-givare, ~12 min, är OK), annars momentanvärdet.
+    win = int(a["avg_window_s"])
+    hist = [(ts, v) for ts, v in (ar_hist or []) if now - ts <= win]
+    if len(hist) >= 2 and now - hist[0][0] >= win / 2:
+        ar = sum(v for _, v in hist) / len(hist)
+    else:
+        ar = indoor[1]       # uppstart: ingen täckande historik än
+
+    bor = float(a["setpoint_c"])
+    err = bor - ar          # positivt = för kallt = behöver MER värme
+    band = int(kold // int(a["band_size"])) * int(a["band_size"])
+    key = str(band)
+    bias = float(a["bands"].get(key, 0.0))
+    mx = float(a["max_correction_c"])
+    dirty = False
+    hold = abs(err) <= float(a["deadband_c"])
+
+    # DHW-gate v0.19: primär indikator är wmbus-tappvattenflödet (läser 0
+    # vid ren radiatorlast); backup är fjv-effekten. Primärflödestestet är
+    # pensionerat (falska tappstopp i djupkyla 26/11, se changelog).
+    # v0.22: tappmätaren är primär även för BACKUP-TRÖSKELN. Säger en färsk
+    # mätare 0.0 (ren radiatorlast) krävs power_backup_kw (12 kW, t.ex.
+    # värmareladdning 1/12 07:30: 14,5 kW / 483 l/h) för att gatera -
+    # radiatoråterhämtning (1/12 12:00-12:09: 8,3-10 kW / 219-237 l/h)
+    # loggas alltså inte längre som tappstopp. power_skip_kw (8 kW) gäller
+    # bara när tapflow är okänt (mätare borta/stel).
+    tapflow_on = (tapflow is not None
+                  and tapflow > float(a.get("tapflow_skip_m3h", 0.05)))
+    if tapflow_on:
+        pw_tap = True
+    elif tapflow is None:
+        pw_tap = pw is not None and pw > float(a.get("power_skip_kw", 8.0))
+    else:
+        pw_tap = pw is not None and pw > float(a.get("power_backup_kw", 12.0))
+
+    # Händelsevakter v0.19: lär bara i kvasi-jämvikt.
+    slope = _slope_c_h(ar_hist, now, int(a.get("slope_window_s", 2700)))
+    slope_hold = (slope is not None
+                  and abs(slope) > float(a.get("learn_slope_max_c_h", 0.3)))
+    t1_dip = _t1_netfault(t1_hist, now, float(a.get("netfault_drop_c", 5.0)),
+                          flow_lh=flow_lh,
+                          flow_gate_lh=float(a.get("netfault_flow_lh", 20.0)))
+    net_hold = t1_dip is not None
+    event_hold = slope_hold or net_hold
+
+    # v0.22: bias-lärande fryses (a) i shadow - felet kan aldrig stängas när
+    # någon annan styr, bias tickade +0,02/15 min monotont (1/12-natten) -
+    # och (b) inom settle_s efter setpoint-byte: felet efter målbyte är en
+    # transient (återhämtning), inte bias-brist (1/12 11:50: fel +0,40 mitt
+    # i återhämtningen). p_bal lär vidare: balanseffekten per band är en
+    # husegenskap, oberoende av vem som styr.
+    shadow_freeze = (mode == "shadow"
+                     and str(a.get("learn_in_shadow", "off")) != "on")
+    settle_hold = (setpoint_age_s is not None
+                   and setpoint_age_s < float(a.get("settle_s", 7200)))
+    # v0.26 granskningspunkt #5: injector stale/offline -> frys också
+    bias_hold = shadow_freeze or settle_hold or injector_stale
+    frozen = ("shadow" if shadow_freeze
+              else "settle" if settle_hold
+              else "injector" if injector_stale else None)
+    due = now - last_learn >= int(a["learn_interval_s"])
+    would_learn = due and not event_hold and not hold
+
+    # Innerslinga: effekt (kW) är snabbare än rumstempen (minuter mot
+    # timmar). När huset ligger rätt lär vi bandets balanseffekt
+    # (EMA 0.9/0.1); när det avviker driver effektgapet regleringen direkt.
+    corr_p = 0.0
+    if (pw is not None and not pw_tap and float(a["power_gain"]) > 0
+            and not event_hold):
+        if hold:
+            if key not in a["p_bal"]:      # nytt band i frötabellen = spara
+                dirty = True
+            old = float(a["p_bal"].get(key, pw))
+            new = round(old * 0.9 + pw * 0.1, 3)   # EMA mot verkligheten
+            a["p_bal"][key] = new
+            if abs(new - old) >= 0.05:   # bara märkbar ändring triggar sparning
+                dirty = True
+        elif key in a["p_bal"]:
+            corr_p = max(-mx, min(mx,
+                float(a["power_gain"]) * (float(a["p_bal"][key]) - pw)))
+            # v0.19 riktningssäkring: innerslingan fär inte motarbeta
+            # rumsfelet (26/11: corr_p -0,85 upphävde bias+P ca +0,72 medan
+            # huset låg 0,5 C under börvärdet). Bara samma riktning som err;
+            # innerslingan är fri som vanligt när felet är inom dödbandet.
+            if err > float(a["deadband_c"]):
+                corr_p = max(corr_p, 0.0)
+            elif err < -float(a["deadband_c"]):
+                corr_p = min(corr_p, 0.0)
+
+    if hold:
+        return {"err": 0.0, "corr": round(bias, 2), "band": band,
+                "ar_c": round(ar, 2), "bor_c": bor, "bias": round(bias, 3),
+                "new_bias": round(bias, 3), "learned": False,
+                "learn_ts": last_learn, "hold": True, "pw": pw,
+                "flow_lh": flow_lh, "pw_tap": pw_tap, "tapflow": tapflow,
+                "corr_p": 0.0, "slope": slope, "slope_hold": slope_hold,
+                "t1_dip": t1_dip, "net_hold": net_hold,
+                "frozen": frozen, "would_learn": False}, dirty  # dödband
+    corr = max(-mx, min(mx, bias + float(a["k_p"]) * err + corr_p))
+    new_bias = bias
+    learned = False
+    if due and not event_hold and not bias_hold:
+        new_bias = max(-mx, min(mx, bias + float(a["learn_rate"]) * err))
+        a["bands"][key] = round(new_bias, 3)
+        learned = True
+        dirty = True
+        last_learn = now      # lärtakt: max var 15 min (huset svarar i timmar)
+    # v0.26 granskningspunkt #7: k_upp lärs bara i active, när injectorn är
+    # frisk (ej i bias_hold) och regulatorn aktivt värmer (err utanför dödband)
+    # och rummet faktiskt stiger. I shadow vet vi inte vem som styr huset.
+    if (str(a.get("k_upp_learn", "on")) == "on" and due
+            and not event_hold and not bias_hold and not hold
+            and mode == "active" and err > float(a["deadband_c"])
+            and slope is not None
+            and slope > float(a.get("k_upp_min_meas_c_h", 0.02))):
+        new_k = learn_k_upp(a.get("k_upp"), key, slope,
+                            rate=float(a.get("k_upp_learn_rate", 0.2)))
+        if new_k is not None:
+            a.setdefault("k_upp", {})[key] = new_k
+            dirty = True
+    return {"err": round(err, 2), "corr": round(corr, 2), "band": band,
+            "ar_c": round(ar, 2), "bor_c": bor, "bias": round(bias, 3),
+            "new_bias": round(new_bias, 3), "learned": learned,
+            "learn_ts": last_learn, "pw": pw, "flow_lh": flow_lh,
+            "pw_tap": pw_tap, "tapflow": tapflow,
+            "corr_p": round(corr_p, 2), "slope": slope,
+            "slope_hold": slope_hold, "t1_dip": t1_dip,
+            "net_hold": net_hold, "frozen": frozen,
+            "would_learn": would_learn}, dirty
+
+
+def apply_regulation(inject_c, reg, ute, p):
+    """KORRIGERINGENS TECKEN (v0.18): positiv corr = öka värmebehovet = MER
+    värme till huset. Reglercentralens kurva är FALLANDE, så mer värme fås
+    genom LÄGRE inject: därför subtraheras corr (v0.17 adderade, vilket gav
+    positiv återkoppling). Influence räknas EFTER klippningen så att
+    "Influence = Inject - verklig ute" håller även vid tak/golv."""
+    inject_c = clip_inject(inject_c - reg["corr"], p)
+    return inject_c, round(inject_c - ute, 2)

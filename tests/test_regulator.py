@@ -1478,6 +1478,61 @@ def test_on_message_esp32_status_and_lwt_v026():
 
 
 # ---------------------------------------------------------------------------
+# v0.26: granskningspunkt #7 (k_upp lärs online) och #8 (explorer-fönster)
+# ---------------------------------------------------------------------------
+
+def test_learn_k_upp_v026():
+    tab = {"-5": 0.5}
+    # EMA mot mätt värde, klampat
+    assert app.learn_k_upp(tab, "-5", 0.7, rate=0.2) == round(0.5*0.8 + 0.7*0.2, 3)
+    assert app.learn_k_upp({}, "0", 0.6) == 0.6*0.2 + 0.5*0.8 and True or app.learn_k_upp({}, "0", 0.6) == 0.52
+    # orimliga mätningar ignoreras
+    assert app.learn_k_upp(tab, "-5", -1.0) is None
+    assert app.learn_k_upp(tab, "-5", 99.0) is None
+    assert app.learn_k_upp(tab, "-5", "str") is None
+    assert app.learn_k_upp(tab, "-5", None) is None
+    # klampning vid taket
+    assert app.learn_k_upp({}, "-5", 3.0, rate=1.0) == 3.0
+
+
+def test_k_upp_learned_online_in_active_v026():
+    # granskningspunkt #7: i active med stigande rum och pågående värmning
+    # lärs k_upp[band] från uppmätt lutning
+    now = time.time()
+    a = _auto(setpoint_c=23.0)          # rum 22.0 -> err +1.0 > dödband
+    hist = [(now - 2600, 21.8), (now - 1700, 21.9), (now - 60, 22.0)]  # ~+0.27 C/h (under slope_max)
+    before = dict(a.get("k_upp") or {})
+    reg, dirty = app.auto_regulate(a, (now, 22.0), hist, -5.0, None, None,
+                                   now, 0, mode="active")
+    assert "-5" in a["k_upp"] and a["k_upp"]["-5"] != before.get("-5", 0.5)
+    assert dirty is True
+    # i shadow lärs INTE k_upp
+    a2 = _auto(setpoint_c=23.0)
+    before2 = dict(a2.get("k_upp") or {})
+    app.auto_regulate(a2, (now, 22.0), hist, -5.0, None, None, now, 0,
+                      mode="shadow")
+    assert a2["k_upp"] == before2
+    # med injector stale lärs INTE heller
+    a3 = _auto(setpoint_c=23.0)
+    before3 = dict(a3.get("k_upp") or {})
+    app.auto_regulate(a3, (now, 22.0), hist, -5.0, None, None, now, 0,
+                      mode="active", injector_stale=True)
+    assert a3["k_upp"] == before3
+
+
+def test_prune_seen_window_v026():
+    now = time.time()
+    seen = {"a": {"ts": now - 10}, "b": {"ts": now - 90000},
+            "c": {"ts": now - 100}, "$SYS/x": {"ts": now - 200000}}
+    assert app.prune_seen(seen, now, 86400) == 2      # b och $SYS/x bort
+    assert set(seen) == {"a", "c"}
+    assert app.prune_seen(seen, now, 0) == 0          # 0 = avstängd
+    assert set(seen) == {"a", "c"}
+    assert app.prune_seen(seen, now, 60) == 1         # nu även c gammal
+    assert set(seen) == {"a"}
+
+
+# ---------------------------------------------------------------------------
 # Runner (pytest plockar upp samma funktioner automatiskt)
 # ---------------------------------------------------------------------------
 
