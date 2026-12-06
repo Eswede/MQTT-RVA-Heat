@@ -2,7 +2,8 @@ FROM python:3.13-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py regulator.py .   # alla toppnivå-*.py (test hindrar att någon glöms)
+# alla toppnivå-*.py måste med (regressionstest i tests/ hindrar att någon glöms)
+COPY app.py regulator.py .
 COPY static ./static
 RUN useradd --system --no-create-home erik \
     && mkdir /data && chown erik:erik /data
