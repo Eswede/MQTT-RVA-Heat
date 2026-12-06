@@ -724,6 +724,11 @@ def on_connect(client, userdata, flags, reason_code, properties):
             _state["mqtt_connected"] = True
             _state["mqtt_error"] = ""
         client.subscribe("erik-tune/cmd/#", qos=1)
+        # v0.27.3: ESP32-injektorns status/LWT alltid, oberoende av utforskaren
+        # (utforskaren prenumererar bara på # när den är på; utan den skulle
+        # esp32/status aldrig nå hjärnan och chipen blev "ESP32: -")
+        client.subscribe("erik-tune/esp32/status", qos=1)
+        client.subscribe("erik-tune/esp32/lwt", qos=1)
         if CONFIG["mqtt"].get("explorer", "on") == "on":
             client.subscribe("#", qos=0)  # topicutforskaren: se allt på busen
         for role, spec in CONFIG["topics"].items():

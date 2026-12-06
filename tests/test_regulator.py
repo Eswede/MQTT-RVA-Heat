@@ -1542,6 +1542,33 @@ def test_dockerfile_copies_all_toplevel_py_v027():
         assert f in dockerfile, f"{f} saknas i Dockerfile COPY"
 
 
+def test_on_connect_subscribes_esp32_always_v0273():
+    # Regression v0.27.3: utan utforskaren ("#") fick hjärnan aldrig
+    # esp32/status eller esp32/lwt -> chipen visade "ESP32: -".
+    subs = []
+
+    class _C:
+        def subscribe(self, topic, qos=0):
+            subs.append(topic)
+        def publish(self, *a, **k):
+            pass
+
+    app.CONFIG["mqtt"]["explorer"] = "off"   # utforskaren AV
+    app.on_connect(_C(), None, None, _ok_rc(), None)
+    assert "erik-tune/esp32/status" in subs and "erik-tune/esp32/lwt" in subs
+    assert "#" not in subs                    # utforskaren ska inte vara på
+    subs.clear()
+    app.CONFIG["mqtt"]["explorer"] = "on"
+    app.on_connect(_C(), None, None, _ok_rc(), None)
+    assert "#" in subs and "erik-tune/esp32/status" in subs
+
+
+def _ok_rc():
+    class _RC:
+        is_failure = False
+    return _RC()
+
+
 # ---------------------------------------------------------------------------
 # Runner (pytest plockar upp samma funktioner automatiskt)
 # ---------------------------------------------------------------------------
