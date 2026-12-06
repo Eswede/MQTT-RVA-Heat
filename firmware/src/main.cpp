@@ -64,8 +64,18 @@
 // ---------------------------------------------------------------------------
 // Hemligheter: secrets.h är gitignorerad, kopiera från secrets.h.example.
 // Den ska definiera WIFI_SSID, WIFI_PASS, MQTT_HOST, MQTT_USER, MQTT_PASS.
+// __has_include-fallback: CI bygger utan secrets.h (placeholder-värden) så
+// kompileringen alltid går igenom – riktiga värden bara lokalt.
 // ---------------------------------------------------------------------------
+#if __has_include("secrets.h")
 #include "secrets.h"
+#else
+#define WIFI_SSID  "CHANGE_ME"
+#define WIFI_PASS  "CHANGE_ME"
+#define MQTT_HOST  "CHANGE_ME"
+#define MQTT_USER  ""
+#define MQTT_PASS  ""
+#endif
 #ifndef MQTT_PORT
 #define MQTT_PORT 1883
 #endif
