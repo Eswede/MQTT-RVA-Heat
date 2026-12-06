@@ -1532,6 +1532,16 @@ def test_prune_seen_window_v026():
     assert set(seen) == {"a"}
 
 
+def test_dockerfile_copies_all_toplevel_py_v027():
+    # Regression v0.27: regulator.py hamnade utanför imagen (COPY app.py .)
+    # -> ModuleNotFoundError i containern. Detta test hindrar att det händer igen.
+    root = Path(__file__).resolve().parent.parent
+    py_files = sorted(f.name for f in root.glob("*.py"))
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    for f in py_files:
+        assert f in dockerfile, f"{f} saknas i Dockerfile COPY"
+
+
 # ---------------------------------------------------------------------------
 # Runner (pytest plockar upp samma funktioner automatiskt)
 # ---------------------------------------------------------------------------
