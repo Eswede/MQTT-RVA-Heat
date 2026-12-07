@@ -1066,7 +1066,7 @@ def test_webapp_api_state_v020():
 # ---------------------------------------------------------------------------
 
 def test_bias_frozen_in_shadow_v022():
-    # Nattens artefakt 1/12: i shadow kan ET aldrig stänga rumsfelet (den andra regulatorn
+    # Nattens artefakt 1/12: i shadow kan MRH aldrig stänga rumsfelet (den andra regulatorn
     # styr) - bias fick inte ticka +0,02/15 min monotont bara för att rummet
     # låg under mål. p_bal lär vidare: balanseffekten är en husegenskap.
     a = _auto(setpoint_c=23.0)
@@ -1275,7 +1275,7 @@ def test_handle_cmd_next_target_v023():
         topic="mqtt-rva-heat/cmd/next_target", payload=b'{"target_c": 99}'))
     assert app.CONFIG["auto"]["next_target"] == \
         {"target_c": 23.0, "at": "05:30"}
-    # samma setpoint igen (ET redan växlat internt): schemat består
+    # samma setpoint igen (MRH redan växlat internt): schemat består
     app.CONFIG["auto"]["setpoint_c"] = 23.0
     app.handle_cmd(app.client, types.SimpleNamespace(
         topic="mqtt-rva-heat/cmd/setpoint", payload=b"23.0"))
