@@ -1569,6 +1569,25 @@ def _ok_rc():
     return _RC()
 
 
+def test_topic_prefix_migration_v100():
+    # v1.0: befintlig config utan topic_prefix ska behålla "erik-tune"
+    # (annars byts topics tyst vid uppgradering); ny installation får default.
+    import shutil
+    d = Path(tempfile.mkdtemp(prefix="mig-"))
+    old = app.CONFIG_PATH
+    try:
+        app.CONFIG_PATH = d / "config.json"
+        app.CONFIG_BAK = d / "config.bak"
+        app.CONFIG_PATH.write_text(json.dumps({"mqtt": {"host": "x"}}))
+        assert app.load_config()["mqtt"]["topic_prefix"] == "erik-tune"
+        app.CONFIG_PATH.unlink()
+        assert app.load_config()["mqtt"]["topic_prefix"] == "mqtt-rva-heat"
+    finally:
+        app.CONFIG_PATH = old
+        app.CONFIG_BAK = old.with_suffix(".bak")
+        shutil.rmtree(d, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # v1.1: boost med prediktiv broms (ingen översväng vid eco->comfort)
 # ---------------------------------------------------------------------------
