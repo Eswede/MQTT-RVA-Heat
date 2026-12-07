@@ -33,7 +33,7 @@ Kör: all konfiguration via /setup i webgränssnittet; sparas i /data/config.jso
 
 import html
 from regulator import (  # noqa: F401 - publika via app.*
-                       prune_seen, interp_weather_temp, fresh_weather,
+                       QAC31_HW_MIN_C, QAC31_HW_MAX_C, prune_seen, interp_weather_temp, fresh_weather,
                        parse_esp32_status, ESP32_STATUS_MAX_AGE_S,
                        injector_stale, esp32_chip, clip_inject, _slope_c_h,
                        _t1_netfault, _parse_next_target, _next_deadline_ts,
@@ -956,13 +956,12 @@ def inject_payload(inject_c, influence_c, mode, now, seq, publish_on=True):
     av): ESP32:n släpper reläet direkt. valid_s = hur länge värdet gäller;
     ESP32:n ska behandla ts + valid_s < nu som utgånget (vakthund)."""
     ok = publish_on and inject_c is not None
-    inj = CONFIG["injector"]
     return {"temp_c": inject_c if ok else None,
             "influence_c": influence_c if ok else None,
             "mode": mode, "ts": int(now), "seq": int(seq),
             "valid_s": 3 * CYCLE_S,
-            "hw_min_c": float(inj.get("hw_min_c", -35.0)),
-            "hw_max_c": float(inj.get("hw_max_c", 20.0))}
+            "hw_min_c": QAC31_HW_MIN_C,   # v1.0: hårdkodat QAC31-område
+            "hw_max_c": QAC31_HW_MAX_C}
 
 
 def control_loop():
@@ -1469,11 +1468,11 @@ TUNE_T = """
  <option value="active" {{sel2}}>active</option></select></div>
 
 <div class="card col"><label for="offset_c">offset_c</label>
-<span class="muted">konstant Påverkan; positiv = energibesparing</span>
+<span class="muted">konstant påverkan (rek −10…+10 °C); positiv = energibesparing</span>
 <input name="offset_c" id="offset_c" value="{{i['offset_c']}}"></div>
 
 <div class="card col"><label for="pre_gain">pre_gain</label>
-<span class="muted">grader Inject per grads prognosändring; positiv = värmer ikapp köldknäcken</span>
+<span class="muted">grader Inject per grads prognosändring (rek 0–2); positiv = värmer ikapp köldknäcken</span>
 <input name="pre_gain" id="pre_gain" value="{{i['pre_gain']}}"></div>
 
 <div class="card col"><label for="pre_hours">pre_hours</label>
@@ -1481,19 +1480,19 @@ TUNE_T = """
 <input name="pre_hours" id="pre_hours" value="{{i['pre_hours']}}"></div>
 
 <div class="card col"><label for="koldfaktor_gain">koldfaktor_gain</label>
-<span class="muted">0-1 av vindavkylningen som fejkad extrakyla; dämpa: huset förlorar bara ~1,6 kWh/dag extra per m/s vind</span>
+<span class="muted">andel av vindavkylningen som fejkad extrakyla (rek 0–1, börja 0.2–0.5); huset förlorar bara ~1,6 kWh/dag extra per m/s vind</span>
 <input name="koldfaktor_gain" id="koldfaktor_gain" value="{{i['koldfaktor_gain']}}"></div>
 
 <div class="card col"><label for="solar_gain">solar_gain</label>
-<span class="muted">grader fejkad extra värme per 100 W/m²</span>
+<span class="muted">grader fejkad extra värme per 100 W/m² (rek 0–1, börja smått)</span>
 <input name="solar_gain" id="solar_gain" value="{{i['solar_gain']}}"></div>
 
 <div class="card col"><label for="hw_min_c">hw_min_c (hårdvara)</label>
-<span class="muted">lägst fejkad utetemp ESP32/digipot kan ge (°C)</span>
+<span class="muted">hårdkodat −35 °C (QAC31/RVA; kläms dit automatiskt)</span>
 <input name="hw_min_c" id="hw_min_c" value="{{i['hw_min_c']}}"></div>
 
 <div class="card col"><label for="hw_max_c">hw_max_c (hårdvara)</label>
-<span class="muted">högst fejkad utetemp ESP32/digipot kan ge (°C)</span>
+<span class="muted">hårdkodat +20 °C (RVA sommarläge vid ~18 °C inne; kläms dit automatiskt)</span>
 <input name="hw_max_c" id="hw_max_c" value="{{i['hw_max_c']}}"></div>
 
 <div class="card col"><label for="pub">Publicera Inject/Influence</label>
@@ -2041,13 +2040,33 @@ async def tune_post(request: Request):
 def _tune_apply(f) -> None:
     """/tuning-formuläret till CONFIG (anropas under _cfg_lock)."""
     i = CONFIG["injector"]
-    i["mode"] = "active" if f.get("mode") == "active" else "shadow"
-    for k in ("offset_c", "pre_gain", "koldfaktor_gain", "solar_gain",
-              "hw_min_c", "hw_max_c"):
+    new_mode = "active" if f.get("mode") == "active" else "shadow"
+    if i.get("mode") != new_mode:
+        log_change("mode", f"/tuning: mode {i.get('mode')} -> {new_mode}")
+    i["mode"] = new_mode
+    # v1.0: gains kläms till rekommenderade/säkra intervall (se /tuning-hjälp)
+    for k, lo, hi in (("offset_c", -10.0, 10.0),        # konstant påverkan, °C
+                      ("pre_gain", 0.0, 2.0),           # °C inject per °C prognosändring
+                      ("koldfaktor_gain", 0.0, 1.0),    # andel vindkyla som fejkad kyla
+                      ("solar_gain", 0.0, 1.0)):        # °C fejkad värme per 100 W/m²
         try:
-            i[k] = float(f.get(k) or 0)
+            newv = max(lo, min(hi, float(f.get(k) or 0)))
         except ValueError:
-            pass
+            continue
+        if abs(float(i.get(k) or 0) - newv) > 1e-9:
+            log_change(f"gain:{k}", f"/tuning: {k} {i.get(k)} -> {newv}")
+        i[k] = newv
+    # v1.0: hw-gränserna är hårdkodade till QAC31-området (RVA sommarläge
+    # vid ~18 C inne) - formulärvärden kläms dit, inte sparas rå.
+    for k, lo, hi, dflt in (("hw_min_c", QAC31_HW_MIN_C, QAC31_HW_MAX_C - 1, QAC31_HW_MIN_C),
+                            ("hw_max_c", QAC31_HW_MIN_C + 1, QAC31_HW_MAX_C, QAC31_HW_MAX_C)):
+        try:
+            newv = max(lo, min(hi, float(f.get(k) or dflt)))
+        except ValueError:
+            newv = dflt
+        if abs(float(i.get(k) or 0) - newv) > 1e-9:
+            log_change(f"hw:{k}", f"/tuning: {k} {i.get(k)} -> {newv} (klämd till QAC31-område)")
+        i[k] = newv
     old_ph = i.get("pre_hours", 6)
     try:
         i["pre_hours"] = max(1, min(48, int(f.get("pre_hours") or 6)))
