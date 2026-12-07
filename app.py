@@ -212,14 +212,14 @@ from markupsafe import Markup
 # Konfiguration och beständighet
 # --------------------------------------------------------------------------
 
-# v0.28: nytt env-namn MQTT_RVA_HEAT_DATA, ERIK_DATA funkar kvar (bakåtkompatibelt)
-DATA = Path(os.environ.get("MQTT_RVA_HEAT_DATA") or os.environ.get("ERIK_DATA") or "/data")
+DATA = Path(os.environ.get("MQTT_RVA_HEAT_DATA", "/data"))
+DATA = Path(os.environ.get("MQTT_RVA_HEAT_DATA", "/data"))
 CONFIG_PATH = DATA / "config.json"
 DB_PATH = DATA / "samples.db"
 HEARTBEAT_FILE = DATA / "heartbeat"
 DATA.mkdir(parents=True, exist_ok=True)
 
-WEB_PORT = int(os.environ.get("ERIK_PORT", "8080"))
+WEB_PORT = int(os.environ.get("MQTT_RVA_HEAT_PORT", "8080"))
 CYCLE_S = 60  # injektionsberäkning/publicering/logging
 
 # ---- logg rakt till stdout: `docker logs mqtt-rva-heat` -----------------------------

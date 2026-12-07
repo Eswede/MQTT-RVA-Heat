@@ -1,11 +1,11 @@
 # ---------------------------------------------------------------------------
-# Erik Tune - HA-tillägg för vinterns datainsamling (v0.21, 2026-11-29)
+# MQTT RVA Heat - HA-tillägg för vinterns datainsamling (v0.21, 2026-11-29)
 #
 # Innehåll:
 #   1. FJV-energi (kWh) från Kamstrup-MQTT + dygnsmätare
 #   2. Kamin-knapp (input_boolean) som publicerar 1/0 på MQTT
-#      -> bind rollen "kamin_on" i Erik Tunes Topicutforskaren
-#   3. Larm om Erik Tune-tjänsten dör (heartbeat/LWT) - HA ska INTE tysta
+#      -> bind rollen "kamin_on" i MQTT RVA Heats Topicutforskaren
+#   3. Larm om MQTT RVA Heat-tjänsten dör (heartbeat/LWT) - HA ska INTE tysta
 #      datainsamlingen en hel vinter utan att någon märker det
 #
 # Lägg in relevanta delar i configuration.yaml (eller paket-fil) och starta
@@ -25,7 +25,7 @@ mqtt:
       device_class: energy
       state_class: total_increasing
       availability:
-        - topic: "erik-tune/heartbeat"
+        - topic: "mqtt-rva-heat/heartbeat"
           payload_available: "online"
           payload_not_available: "offline"
 
@@ -41,7 +41,7 @@ utility_meter:
     name: "FJV energi per månad"
     cycle: monthly
 
-# OBS: Erik Tune loggar även tim-delta (fjv_energy_h_kwh) i sin egen sqlite om
+# OBS: MQTT RVA Heat loggar även tim-delta (fjv_energy_h_kwh) i sin egen sqlite om
 # rollen fjv_energy_mwh kopplas till "fjv/kamstrup/values|energy" i
 # Topicutforskaren - HA-sensorn ovan är för grafer/dygnssummor.
 
@@ -50,7 +50,7 @@ input_boolean:
   erik_kamin:
     name: "Kamin"
 
-# Publicera knappens läge till en topic som Erik Tune prenumererar på.
+# Publicera knappens läge till en topic som MQTT RVA Heat prenumererar på.
 # Efter restart av HA: slå på/av en gång så topic blir retained.
 automation:
   - id: erik_kamin_pub_on
@@ -77,27 +77,27 @@ automation:
           topic: "erik/kamin"
           payload: "0"
           retain: true
-# Sedan: Erik Tune -> Topics -> sök "erik/kamin" -> roll "kamin_on" -> Använd.
+# Sedan: MQTT RVA Heat -> Topics -> sök "erik/kamin" -> roll "kamin_on" -> Använd.
 
-# --- 3. Larm: Erik Tune-tjänsten (LWT) ------------------------------------
-  - id: erik_tune_larm
-    alias: "Larm: Erik Tune offline"
+# --- 3. Larm: MQTT RVA Heat-tjänsten (LWT) ------------------------------------
+  - id: mrh_larm
+    alias: "Larm: MQTT RVA Heat offline"
     trigger:
       platform: state
-      entity_id: binary_sensor.erik_tune_heartbeat
+      entity_id: binary_sensor.mrh_heartbeat
       to: "offline"
       for:
         minutes: 10
     action:
       - service: notify.notify
         data:
-          message: "Erik Tune har inte hört av sig på 10 min - kolla containern!"
-          title: "Erik Tune"
+          message: "MQTT RVA Heat har inte hört av sig på 10 min - kolla containern!"
+          title: "MQTT RVA Heat"
 
 binary_sensor:
   - platform: mqtt
-    name: "Erik Tune heartbeat"
-    unique_id: erik_tune_heartbeat
-    state_topic: "erik-tune/heartbeat"
+    name: "MQTT RVA Heat heartbeat"
+    unique_id: mrh_heartbeat
+    state_topic: "mqtt-rva-heat/heartbeat"
     payload_on: "online"
     payload_off: "offline"

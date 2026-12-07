@@ -1,4 +1,4 @@
-/* Erik Tune v0.20 - tyst live-uppdatering av dashboarden.
+/* MQTT RVA Heat v0.20 - tyst live-uppdatering av dashboarden.
  * Pollar /api/state var 15:e sekund och skriver om hero-värden och
  * statusrutor på plats: ingen sidomladdning, ingen blink, scrollen står kvar.
  * Registrerar även service workern (fungerar bara över HTTPS/localhost;

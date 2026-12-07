@@ -1,4 +1,4 @@
-"""Erik Tune v0.26: regulator.py - RENA, testbara funktioner (ingen MQTT/DB/webb).
+"""MQTT RVA Heat v0.26: regulator.py - RENA, testbara funktioner (ingen MQTT/DB/webb).
 
 Flyttade hit från app.py vid uppdelningen (granskningspunkt #9):
   väder/interpolation, ESP32-status (parse/stale/chip), inject-beräkning,
