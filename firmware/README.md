@@ -47,7 +47,8 @@ pio run -e esp32-s3 -t upload
 ```
 
 Credentials live in `src/secrets.h` (gitignored) — copy from
-`src/secrets.h.example`. Flash with Arduino IDE (core 3.x), board
-"ESP32S3 Dev Module Octal (WROOM2)"; PlatformIO config in `platformio.ini`
-is for reference (the N32R16's octal OPI flash requires the Arduino IDE
-flasher).
+`src/secrets.h.example`.
+
+Flash (WROOM-1 N8R8, QSPI 8 MB): antingen Arduino IDE ("ESP32S3 Dev Module",
+QIO 8 MB) **eller** PlatformIO: `pio run -d firmware -t upload` — båda
+bygger samma variant (`platformio.ini`: flash qio 8MB, psram opi).
