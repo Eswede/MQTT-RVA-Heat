@@ -1066,7 +1066,7 @@ def test_webapp_api_state_v020():
 # ---------------------------------------------------------------------------
 
 def test_bias_frozen_in_shadow_v022():
-    # Nattens artefakt 1/12: i shadow kan ET aldrig stänga rumsfelet (Ngenic
+    # Nattens artefakt 1/12: i shadow kan ET aldrig stänga rumsfelet (den andra regulatorn
     # styr) - bias fick inte ticka +0,02/15 min monotont bara för att rummet
     # låg under mål. p_bal lär vidare: balanseffekten är en husegenskap.
     a = _auto(setpoint_c=23.0)
