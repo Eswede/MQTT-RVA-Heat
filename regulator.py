@@ -114,12 +114,18 @@ def esp32_chip(esp32, now, max_age_s=ESP32_STATUS_MAX_AGE_S):
     return f"ESP32: AV ({r})", "warn"
 
 
+# v1.0: QAC31-givarens HÅRDKODADE område (RVA går i sommarläge vid ~18 C inne,
+# så högre fejkat ute-varde är meningslöst). ESP32 klipper samma i firmwaren.
+QAC31_HW_MIN_C = -35.0
+QAC31_HW_MAX_C = 20.0
+
+
 def clip_inject(v, p):
-    """Klipp till skärningen av [min_inject_c, max_inject_c] och hårdvarans
-    [hw_min_c, hw_max_c] (v0.25), med två decimaler. Saknas hw-gränser
-    används bara mjukvarugränserna (bakåtkompatibelt)."""
-    lo = max(float(p["min_inject_c"]), float(p.get("hw_min_c", -1e9)))
-    hi = min(float(p["max_inject_c"]), float(p.get("hw_max_c", 1e9)))
+    """Klipp till skärningen av [min_inject_c, max_inject_c] och det
+    hårdkodade hårdvaruområdet QAC31_HW_MIN_C..QAC31_HW_MAX_C (v1.0),
+    med två decimaler. Configs hw_min_c/hw_max_c ignoreras/kläms in i detta."""
+    lo = max(float(p["min_inject_c"]), QAC31_HW_MIN_C)
+    hi = min(float(p["max_inject_c"]), QAC31_HW_MAX_C)
     return round(max(lo, min(hi, v)), 2)
 
 

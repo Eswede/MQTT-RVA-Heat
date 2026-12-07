@@ -187,13 +187,14 @@ def _p(**over):
 # ---------------------------------------------------------------------------
 
 def test_clip_inject():
-    p = _p()   # v0.25 default: hw -35..20 => skärning med -30..30 blir -30..20
-    assert app.clip_inject(40.0, p) == 20.0
-    assert app.clip_inject(-40.0, p) == -30.0
+    # v1.0: hårdkodat QAC31-område -35..+20 alltid, oavsett config
+    p = _p()   # mjukvarugränser -30..30
+    assert app.clip_inject(40.0, p) == 20.0     # hårdvarutak +20 klipper
+    assert app.clip_inject(-40.0, p) == -30.0   # mjukvarumin -30 är innanför, gäller
     assert app.clip_inject(5.556, p) == 5.56
-    p_nohw = _p()
-    p_nohw.pop("hw_min_c"); p_nohw.pop("hw_max_c")   # utan hw-nycklar: bara mjukvarugränser
-    assert app.clip_inject(40.0, p_nohw) == 30.0
+    p2 = _p(min_inject_c=-50.0, max_inject_c=50.0)  # mjukvara vidare än hårdvara
+    assert app.clip_inject(40.0, p2) == 20.0
+    assert app.clip_inject(-40.0, p2) == -35.0  # hårdvarugolv -35 klipper
 
 
 def test_compute_inject_none_without_ute():
@@ -234,14 +235,10 @@ def test_compute_inject_clip_30():
 
 
 def test_clip_inject_hw_intersection():
-    # mjukvara -30..30, hårdvara -35..20 -> skärningen -30..20
-    p = _p(min_inject_c=-30.0, max_inject_c=30.0, hw_min_c=-35.0, hw_max_c=20.0)
-    assert app.clip_inject(25.0, p) == 20.0     # hw_max klipper
-    assert app.clip_inject(-40.0, p) == -30.0   # mjuk min klipper
-    # utan hw-nycklar: bakåtkompatibelt, bara mjukvarugränser
-    p2 = _p(min_inject_c=-30.0, max_inject_c=30.0)
-    p2.pop("hw_min_c"); p2.pop("hw_max_c")
-    assert app.clip_inject(40.0, p2) == 30.0
+    # v1.0: hårdvarugränsen är alltid -35..+20; mjukvarugränsen skär inom den
+    p = _p(min_inject_c=-10.0, max_inject_c=10.0)
+    assert app.clip_inject(40.0, p) == 10.0
+    assert app.clip_inject(-40.0, p) == -10.0
 
 
 def test_inject_influence_after_hw_clip():
@@ -1637,6 +1634,34 @@ def test_boost_off_after_settle_and_in_shadow_v11():
     reg4, _ = app.auto_regulate(a2, (now, 20.0), hist, -5.0, None, None,
                                 now, 0, mode="active", setpoint_age_s=60)
     assert reg4["boost"] is False
+
+
+def test_tune_apply_clamps_gains_v10():
+    app._tune_apply({"mode": "shadow", "offset_c": "99", "pre_gain": "-5",
+                     "koldfaktor_gain": "3", "solar_gain": "0.4",
+                     "hw_min_c": "-35", "hw_max_c": "20"})
+    i = app.CONFIG["injector"]
+    assert i["offset_c"] == 10.0        # klämd till rek-intervallet
+    assert i["pre_gain"] == 0.0
+    assert i["koldfaktor_gain"] == 1.0
+    assert i["solar_gain"] == 0.4
+
+
+def test_tune_apply_logs_gain_changes_v10():
+    app._log_states.clear()
+    app.CONFIG["injector"]["koldfaktor_gain"] = 0.2
+    app.CONFIG["injector"]["solar_gain"] = 0.0
+    app._tune_apply({"mode": "shadow", "offset_c": "0", "pre_gain": "0",
+                     "koldfaktor_gain": "0.5", "solar_gain": "0.1",
+                     "hw_min_c": "-35", "hw_max_c": "20"})
+    assert "koldfaktor_gain 0.2 -> 0.5" in app._log_states.get("gain:koldfaktor_gain", "")
+    assert "solar_gain 0.0 -> 0.1" in app._log_states.get("gain:solar_gain", "")
+    # samma värden igen -> ingen ny logg (dedup via log_change)
+    before = dict(app._log_states)
+    app._tune_apply({"mode": "shadow", "offset_c": "0", "pre_gain": "0",
+                     "koldfaktor_gain": "0.5", "solar_gain": "0.1",
+                     "hw_min_c": "-35", "hw_max_c": "20"})
+    assert app._log_states == before
 
 
 # ---------------------------------------------------------------------------
