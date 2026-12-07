@@ -308,6 +308,10 @@ DEFAULT_CONFIG = {
         "k_upp_learn_rate": 0.2,    # EMA-vikt för nya mätningar
         "k_upp_min_meas_c_h": 0.02, # minsta uppmätta stigning för att lära
         "settle_s": 7200,           # bias lär inte inom 2 h efter setpoint-byte
+        # v1.1: boost vid börvärdesbyte (ingen effekttarifa) med prediktiv
+        # broms: full korrigering tills err <= k_upp*boost_coast_s/3600 + dödband
+        "boost_on_setpoint_change": "off",   # "on" = full fräs eco->comfort
+        "boost_coast_s": 1800,               # antagen eftersläpningstid (lärs vid behov)
         "netfault_flow_lh": 20.0,    # T1-dipp = nätfel bara vid flöde över detta (stagnation annars)
         "power_backup_kw": 12.0,     # effekt-backup när tappmätaren är färsk och säger 0.0
         # v0.23 (eco-läge): schema i ET, optimal start, felsäker fallback

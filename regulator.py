@@ -477,6 +477,21 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             elif err < -float(a["deadband_c"]):
                 corr_p = min(corr_p, 0.0)
 
+    # v1.1: BOOST med prediktiv broms (ingen översväng): boosta bara tills
+    # kvarvarande fel motsvarar vad rummet fortsätter stiga efter att vi
+    # släpper (lagrad värme). coast_c = k_upp[band] * boost_coast_s / 3600.
+    # Bromsa alltså när err <= coast_c + dödband, aldrig tidigare.
+    boost = False
+    if (str(a.get("boost_on_setpoint_change", "off")) == "on"
+            and mode == "active" and not injector_stale
+            and setpoint_age_s is not None
+            and setpoint_age_s < float(a.get("settle_s", 7200))
+            and err > float(a["deadband_c"])):
+        kupp = max(0.05, _k_upp_for(a, kold if kold is not None else 0.0))
+        coast_c = kupp * float(a.get("boost_coast_s", 1800)) / 3600.0
+        if err - coast_c > float(a["deadband_c"]):
+            boost = True
+
     if hold:
         return {"err": 0.0, "corr": round(bias, 2), "band": band,
                 "ar_c": round(ar, 2), "bor_c": bor, "bias": round(bias, 3),
@@ -485,8 +500,10 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                 "flow_lh": flow_lh, "pw_tap": pw_tap, "tapflow": tapflow,
                 "corr_p": 0.0, "slope": slope, "slope_hold": slope_hold,
                 "t1_dip": t1_dip, "net_hold": net_hold,
-                "frozen": frozen, "would_learn": False}, dirty  # dödband
+                "frozen": frozen, "would_learn": False, "boost": False}, dirty  # dödband
     corr = max(-mx, min(mx, bias + float(a["k_p"]) * err + corr_p))
+    if boost:
+        corr = mx          # full fräs tills bromsgränsen nås
     new_bias = bias
     learned = False
     if due and not event_hold and not bias_hold:
@@ -516,7 +533,7 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             "corr_p": round(corr_p, 2), "slope": slope,
             "slope_hold": slope_hold, "t1_dip": t1_dip,
             "net_hold": net_hold, "frozen": frozen,
-            "would_learn": would_learn}, dirty
+            "would_learn": would_learn, "boost": boost}, dirty
 
 
 def apply_regulation(inject_c, reg, ute, p):
