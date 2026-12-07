@@ -1,4 +1,4 @@
-# Erik Tune: data lives here (config.json, samples.db, heartbeat)
+# MQTT RVA Heat: data lives here (config.json, samples.db, heartbeat)
 data/
 
 # Python

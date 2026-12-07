@@ -1,4 +1,4 @@
-/* Erik Tune v0.20 - service worker.
+/* MQTT RVA Heat v0.20 - service worker.
  * Nätverk först (värden ska vara färska), cache som offline-fallbak.
  * Registreras bara över HTTPS (eller localhost); på HTTP i LAN misslycksas
  * registreringen tyst och gränssnittet kör som vanlig webbsida. */

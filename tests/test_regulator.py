@@ -6,7 +6,7 @@ Körs antingen med pytest eller direkt:
 
 Tung ramverk (FastAPI/paho/requests/uvicorn) stubbas ut vid import av app.py,
 jinja2/markupsafe används riktiga (tests/vendor, ren Python). Databasen hamnar
-i en tillfällig ERIK_DATA-katalog. Inget nätverk, ingen broker, inga trådar.
+i en tillfällig MQTT_RVA_HEAT_DATA-katalog. Inget nätverk, ingen broker, inga trådar.
 
 Täcker granskningens punkter:
   polaritet (corr appliceras som Inject - corr), rekursivt ar_c-filter,
@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE.parent))
 
 # v0.25: varje korning ska bo*rja tomt - egen temporar katalog per process,
 # aldrig /data och aldrig en andra korning mot samma katalog.
-os.environ["ERIK_DATA"] = tempfile.mkdtemp(prefix="mqtt-rva-heat-test-")
+os.environ["MQTT_RVA_HEAT_DATA"] = tempfile.mkdtemp(prefix="mqtt-rva-heat-test-")
 
 
 # ---------------------------------------------------------------------------
@@ -1361,14 +1361,14 @@ def test_same_origin_csrf_v024():
 def test_password_not_rendered_and_kept_v024():
     saved = dict(app.CONFIG["mqtt"])
     try:
-        app.CONFIG["mqtt"].update({"user": "erik", "pass": "hemligt123"})
+        app.CONFIG["mqtt"].update({"user": "mrh", "pass": "hemligt123"})
         html_out = app.setup_get()
         body = getattr(html_out, "content", html_out)
         assert "hemligt123" not in str(body)
         changed = app._form_to_config_ports(
             {"host": app.CONFIG["mqtt"]["host"],
              "port": str(app.CONFIG["mqtt"]["port"]),
-             "user": "erik", "passw": ""})
+             "user": "mrh", "passw": ""})
         assert app.CONFIG["mqtt"]["pass"] == "hemligt123" and not changed
     finally:
         app.CONFIG["mqtt"].clear()

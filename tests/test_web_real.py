@@ -17,7 +17,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-os.environ["ERIK_DATA"] = tempfile.mkdtemp(prefix="erik-tune-webtest-")
+os.environ["MQTT_RVA_HEAT_DATA"] = tempfile.mkdtemp(prefix="mqtt-rva-heat-webtest-")
 
 try:
     from fastapi.testclient import TestClient  # riktig fastapi + httpx behovs

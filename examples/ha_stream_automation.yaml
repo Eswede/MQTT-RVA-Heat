@@ -1,11 +1,11 @@
 # Stream Home Assistant entities that lack an MQTT topic onto the bus,
-# so Erik Tune can subscribe to them.
+# so MQTT RVA Heat can subscribe to them.
 #
 # Adjust the entity_id list to your own sensors (weather integration,
 # template sensors, radiator thermostats, ...). retain: true gives
-# Erik Tune the latest values immediately after its own restart.
+# MQTT RVA Heat the latest values immediately after its own restart.
 automation:
-  - alias: "Stream HA sensors to MQTT (for Erik Tune)"
+  - alias: "Stream HA sensors to MQTT (for MQTT RVA Heat)"
     trigger:
         - platform: state
           entity_id:
