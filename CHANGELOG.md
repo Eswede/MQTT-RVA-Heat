@@ -1,0 +1,148 @@
+# CHANGELOG — MQTT RVA Heat
+
+v0.18 (efter extern kodgranskning 24/11 2026):
+- TECKENKORRIGERING i regulatorn: positiv "corr" betyder numera ÖKA
+  värmebehovet, dvs Inject MINSKAS med corr i control_loop (tidigare
+  adderades den, vilket gav positiv återkoppling:
+  för kallt hus -> fejk varmare -> ännu kallare).
+- Regulatorns fältfilter (30-min-medel) byggs på RÅ rumstemp (indoor_temp_c)
+  ur databasen - inte det redan filtrerade ar_c-värdet (rekursivt filter borta).
+- influence räknas som Inject - ute EFTER klippning (stämmer vid tak/golv).
+- /setup: ändrade topic-kopplingar omprenumereras direkt (inte vid omstart).
+- Tidszon: prognosindex väljs med ZoneInfo(config-tz), inte containerns TZ;
+  ort-sökningen sparar även tidszonen som hör till valt ställe.
+- save_config körs bara när regulatorn faktiskt lärt något (dirty-flagga),
+  inte var 60:e minut (SD-kort på Pi).
+- DHW-gate (beslut 24/11): balansinlärning och effekt-innerslingan hoppas
+  över vid tappstopp (effekt > power_skip_kw ELLER flöde > flow_skip_lh).
+- SQLite: trådlås kring all access + WAL-journal (läsare i web-trådar).
+- Enkel rensning: samples.db gallras dagligen (logging.retention_days).
+- Webb: jinja2 autoescape=True; betrodd intern HTML wrappas i Markup().
+- compute_inject/auto_regulate är rena funktioner (testdata som arg) =>
+  testbar utan MQTT/FastAPI (se tests/test_regulator.py).
+
+v0.19 (27/11 2026, efter tre dygn skarp drift i kylan):
+- DHW-GATE BYTER INDIKATOR: primär tappindikator är wmbus-tappvattenflödet
+  (tapwater_flow_m3h > tapflow_skip_m3h, radiatordrift = 0); fjv-effekt >
+  power_skip_kw är backup. Primärflödestestet (flow_skip_lh) PENSIONERAS:
+  i djupkyla 26/11 körde ren radiatorlast 300-340 l/h vilket gav 57 min
+  falska tappstopp (10:08-11:05) med fruset p_bal och logspam.
+- RIKTNINGSSÄKRAD INNERSLINGA: corr_p fär inte motarbeta rumsfelet
+  (26/11 06:50: corr_p ca -0,85 upphävde bias+P ca +0,72 medan huset låg
+  0,5 C under börvärdet). err > dödband => corr_p >= 0,
+  err < -dödband => corr_p <= 0. Innerslingan behåller sin roll i dödbandet.
+- LUTNINGSVAKT (vädring/kamin): |lutning| på RÅ rumstemp över
+  learn_slope_max_c_h pausar bias- och balansinlärning tills fältet lugnat
+  sig: husets tidskonstant ~48 h, så snabba lutningar är vädring (fallande)
+  eller kamin/ugn (stigande), inte radiatorreglering. Lär bara i
+  kvasi-jämvikt. P-ledet körs vidare under händelsen (det ska det).
+- NÄTFELSVAKT: sjunker T1 mer än netfault_drop_c under senaste timmens
+  median (Borlänge-nätfel 26/11 kl 05: 74 -> 66,5 C, "effekt 1,3 kW" i
+  loggen) pausas inlärningen: felet är nätets, inte husets.
+
+v0.20 (28/11 2026, webbgränssnitt i Ngenic Tune-stil efter Eriks skärmbildar):
+- MOBILFÖRST-UI: mörkt tema (#121212/#2d2d2d, guldaccent), rundade kort,
+  fix bottennavigering (Hem/Styrning/Topics/Inställningar) som app-balk,
+  hero med bakgrundsbild och INNEGIVARE/UTOMHUS i stora tal (som Ngenic),
+  börvärdes-snabbknappar 22,5/23,0/23,5 + fri inmatning, större tryckytor,
+  16-px-inputs (inget zoom-hopp), safe-area-täckmarginal.
+- PWA: /static/manifest.webmanifest + ikoner 192/512 (maskable),
+  service worker (nätverk först, offline-cache), theme-color, apple-meta.
+  OBS: Chrome/Android visar "Installera app"-prompten bara över HTTPS;
+  på HTTP i LAN blir det en genväg. iOS "Lägg till hemskärmen" fungerar
+  direkt över HTTP. Cert-guide i README.
+- LIVE-UPPDATERING: /api/state (JSON) + app.js pollar var 15:e sekund och
+  uppdaterar hero/chips på plats; 30-s-meta-refresh borta (ingen blink).
+- Static delivereras av /static/{namn} (path-traversal-skyddad, vitlistade
+  filändelser). Fortfarande: ingen inloggning, LAN-internt, aldrig portforw.
+
+v0.22 (1/12 2026, efter 12°-testet: shadow-artefakt + två falska vakter):
+- BIAS-LÄRANDE FRYSES I SHADOW (learn_in_shadow, default "off"): i shadow
+  kan ET aldrig stänga rumsfelet (Ngenic styr) - bias tickade +0,02/15 min
+  monotont när rummet låg under mål (natten 1/12: +0,12 -> +0,34, band -15
+  nått +1,04 tidigare). p_bal lär vidare: balanseffekten per band är en
+  husegenskap, oberoende av vem som styr.
+- SETTLE-FRYS EFTER BÖRVÄRDESBYTE (settle_s, default 2 h): felet efter ett
+  målbyte är en transient (återhämtning), inte bias-brist (1/12 11:50:
+  fel +0,40 -> bias +0,02 mitt i återhämtningen 12 -> 23). Gäller även
+  HA-lägespaketets natt-/jobbbyten: bias lär bara i kvasi-jämvikt.
+- NÄTFELSVAKTEN KRÄVER FLÖDE (netfault_flow_lh, 20 l/h): med EGEN ventil
+  stängd kyler stagnerande vatten vid T1-givaren och T1 kollapsar (1/12
+  10:46: 67,4 -> 38,2 C klassades felaktigt som fjv-nätfel). Borlänge-
+  felet 26/11 (74 -> 66,5 vid normalt flöde) triggar vidare.
+- TAPPSTOPP-BACKUP DELAD (power_backup_kw, 12 kW): färsk tappmätare som
+  säger 0.0 + effekt under 12 kW = radiatorlast, inte tapp (1/12
+  12:00-12:09: återhämtning 8,3-10 kW / 219-237 l/h loggades som tio
+  "tappstopp"-rader). power_skip_kw (8 kW) gäller bara när tappflödet
+  är okänt (mätare borta). Värmare-laddning (1/12 07:30: 14,5 kW / 483
+  l/h vid mätare 0.0) gaterar fortfarande.
+
+v0.23 (1/12 2026, eco-läge: schema i ET, optimal start, felsäker fallback):
+- CMD/NEXT_TARGET - HA SKICKAR AVSIKT, INTE UTFÖRANDE: vid schemalagda
+  byten sänder HA BÅDE cmd/setpoint (aktuellt mål) OCH cmd/next_target:
+  JSON {"target_c": 23.0, "at": "05:30"} = dagligen återkommande, eller
+  {"target_c": 23.0, "deadline": "2026-12-24T05:30"} = engång. Enbart
+  cmd/setpoint (manuell slider, "borta") RENSAR schemat: manuellt vinner
+  tills nästa schemalagda byte. Ingen minuts-push från HA längre.
+- OPTIMAL START: ET räknar själv ut när återhämtningen ska börja:
+  eta = max(0, nästa mål - rum) / k_upp[band] + prewarm_margin_s. När
+  nu + eta >= deadline byter ET setpointet internt (settle-klockan från
+  v0.22 slår, reglercentralen + P-led gör jobbet). Ingen puls från HA
+  krävs: återgången från natt-/jobb-eco ÖVERLEVER att HA ligger nere.
+- FELSAKER FALLBACK: engångs-deadline som passerat med mer än
+  fallback_grace_s (2 h) utan nytt mål => schemat släpps och setpointen
+  sätts till fallback_target_c (23 C) + VARM rad i loggen: ett fel ska
+  ge ett varmt hus, aldrig ett kallt. Dagliga "at"-tidslag kan aldrig
+  passera permanent => "borta"/semester utan schema påverkas inte.
+- K_UPP (K/h per köldfaktorband): frö ur 12°-testet 1/12 (0,7 K/h vid
+  köldfaktor +5, avtagande till 0,3 K/h vid -20: överskottseffekten
+  kryper i kyla). Interpoleras mellan band. Lärs inte ännu (v0.24-
+  kandidat) - justera i config när rumsdata finns.
+- MQTT: mqtt-rva-heat/next_target/json (retain): target_c, at/deadline,
+  eta_s, deadline_iso + discovery-sensor "MQTT RVA Heat Nästa mål".
+- KRAV: v0.22 (settle-frysen) - alla schemabyten fryser bias-lärandet
+  i 2 h, så ingen transient matar band-minnet.
+
+v0.24 (5/12 2026, efter kodgranskning inför ESP32-injektorn):
+- ESP32-KONTRAKT: nytt topic mqtt-rva-heat/inject/json (retain, QoS1) varje
+  cykel: {"temp_c", "influence_c", "mode", "ts", "seq", "valid_s"}.
+  Tidsstämpel + löpnummer gör att ESP32:n kan avgöra om värdet är FÄRSKT
+  (även efter omstart, då retained-värdet kan vara gammalt). Saknas ute-
+  temp eller är publicering av, skickas temp_c = null => ESP32 släpper
+  reläet direkt. heartbeat "online" publiceras nu varje cykel (inte bara
+  vid connect), så den följer att control_loop faktiskt lever.
+- KÖLDFAKTORTERMEN: vindtillägget räknas som Open-Meteos köldfaktor minus
+  Open-Meteos EGEN temperatur och läggs på den lokala ute-tempen. Tidigare
+  jämfördes OM-köldfaktorn med lokal givare: 2 C lokalt mot -1 C i OM-
+  cellen gav -1,5 C influence helt utan vind (gain 0,5).
+- ENGÅNGSSCHEMA: släpps vid "switch" även när setpointen redan är målet.
+  Tidigare låg det kvar och gav en falsk FELSAKER FALLBACK 2 h efter
+  deadline (t.ex. nattmål 19 C höjt till 23 C).
+- _next_deadline_ts använder sin now-parameter även för dagliga tider
+  (ren funktion, testbar oberoende av klockan).
+- KONFIG: lås (_cfg_lock) kring mutation och skrivning, fsync + config.bak.
+  En oläsbar config.json (strömavbrott på SD-kort) faller tillbaka på .bak
+  i stället för att krascha vid start.
+- OPEN-METEO-FALLBACK: ute-temp interpoleras linjärt mellan timvärdena i
+  stället för timmens startvärde (inga trappsteg på ~1 C vid timskiftet).
+- SÄKERHET: CSRF-vakt - POST och GET /geo/set från en annan webbplats
+  (Origin/Referer mot Host) avvisas med 403. MQTT-lösenordet skrivs inte
+  längre ut i /setup-sidans HTML (tomt fält = oförändrat).
+- SQLite: en commit per cykel (executemany) i stället för en per rad.
+
+v0.25 (efter kodgranskning, punkt 1):
+- ÅLDERSGRÄNS PÅ VÄDERDATA: ny config weather.max_age_s (default
+  2 x poll_interval_s = 3600 s). Är _state["weather"] äldre skickas en
+  tom dict till compute_inject => köldfaktor-, sol- och prognostermer
+  blir 0 (Inject = ute + offset) och gammal köldfaktor används INTE som
+  bandindex i regulatorn. Loggas en gång via log_change("weather_stale")
+  och visas som varning på dashboarden + i /api/state (weather_stale).
+- HÅRDVARANS OMRÅDE (granskningens punkt 4): nya injector.hw_min_c/hw_max_c
+  (-35/+20, ESP32+digipot). clip_inject klipper nu till SKÄRNINGEN av
+  mjukvaru- och hårdvaruintervall, influence räknas efter klippningen,
+  och /tuning har fält för hw-gränserna. inject/json får nya fält
+  hw_min_c/hw_max_c (befintliga fält oförändrade).
+
+## v1.0.0 (2026-12-07)
+- Namnbyte till MQTT-RVA-Heat (MRH), MQTT-prefix `mqtt-rva-heat/`, HA-id `mrh_*`
+- v0.26–v0.28: ESP32-status konsumeras av hjärnan (#5), regulator.py-uppdelning (#9), k_upp online (#7), explorer-fönster (#8), OTA i firmware, boost med prediktiv broms
