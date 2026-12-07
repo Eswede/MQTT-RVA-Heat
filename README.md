@@ -352,3 +352,7 @@ tests run on a bare Python with no extra packages.
 - `docker-compose.yml` har nu `healthcheck` mot `/healthz` (se `(healthy)` i `docker ps`)
 - CI kompilerar även `firmware/` (PlatformIO, compile-only) och lintar `regulator.py`
 - Granskningspunkter #5/#7/#8/#9 ingår redan i v0.26 (PR #7/#8)
+
+## Namn (v1.0)
+
+Projektet heter **MQTT-RVA-Heat** (förkortning **MRH**); MQTT-prefix `mqtt-rva-heat/`, HA-entiteter `mrh_*`. `mqtt.topic_prefix` i config.json måste matcha `MQTT_TOPIC_PREFIX` i ESP32:ns secrets.h — vid mismatch visar webben "ESP32: offline/stale".

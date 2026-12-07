@@ -357,7 +357,14 @@ def load_config() -> dict:
             log(f"VARNING: kunde inte läsa {path.name}: {exc}")
             cfg = None
     if cfg is None:
-        cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+        cfg = json.loads(json.dumps(DEFAULT_CONFIG))   # ny installation
+    elif "topic_prefix" not in cfg.get("mqtt", {}):
+        # v1.0-migration: befintlig installation saknar topic_prefix -> behåll
+        # "erik-tune" (annars byts alla topics tyst och HA/ESP32 slutar fungera)
+        cfg["mqtt"]["topic_prefix"] = "erik-tune"
+        log("MIGRERING: config saknade mqtt.topic_prefix -> behåller 'erik-tune'. "
+            "Byt till 'mqtt-rva-heat' i config.json + samma MQTT_TOPIC_PREFIX i "
+            "ESP32-secrets.h vid namnbyte (se README 'Migration').")
     # fyll saknade nycklar (framåtkompatibelt)
     def merge(dst, src):
         for k, v in src.items():
