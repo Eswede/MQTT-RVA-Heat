@@ -51,6 +51,7 @@
 #include <SPI.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>   // NVS: sparar kalibreringen mellan omstarter
+#include <ArduinoOTA.h>    // v1.1: OTA-uppdatering över WiFi (kräver QSPI-flash, t.ex. WROOM-1)
 #include <time.h>
 
 // ---------------------------------------------------------------------------
@@ -78,6 +79,9 @@
 #endif
 #ifndef MQTT_PORT
 #define MQTT_PORT 1883
+#endif
+#ifndef OTA_PASS
+#define OTA_PASS MQTT_PASS   // samma lösenord som MQTT om inget annat anges
 #endif
 
 // ---------------------------------------------------------------------------
@@ -419,6 +423,18 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.printf("[WIFI] connecting to %s (i bakgrunden)\n", WIFI_SSID);
 
+  // v1.1: OTA. Fungerar när flashen är QSPI (t.ex. WROOM-1); på WROOM-2 (OPI)
+  // misslyckas OTA-uppladdningen bara — USB-flashning funkar som vanligt.
+  ArduinoOTA.setHostname("mqtt-rva-heat-esp32");
+  ArduinoOTA.setPassword(OTA_PASS);
+  ArduinoOTA.onStart([]() { Serial.println("[OTA] startar uppdatering"); });
+  ArduinoOTA.onEnd([]() { Serial.println("\n[OTA] klar, startar om"); });
+  ArduinoOTA.onError([](ota_error_t e) {
+    Serial.printf("[OTA] FEL %u (USB-flashning funkar fortfarande)\n", e);
+  });
+  ArduinoOTA.begin();
+  Serial.println("[OTA] redo (port 3232, lösenord = OTA_PASS)");
+
   // NTP i UTC: vi jämför bara epoch-sekunder, tidszon behövs inte.
   configTime(0, 0, "pool.ntp.org", "time.google.com");
 
@@ -443,7 +459,10 @@ void loop() {
     publishStatus();
   }
 
-  // 2. WiFi-status (logga bara när den ändras).
+  // 2. OTA (v1.1) — måste köras ofta; vakthunden ovan är fortfarande först.
+  ArduinoOTA.handle();
+
+  // 3. WiFi-status (logga bara när den ändras).
   static bool wasWifi = false;
   bool wifiUp = (WiFi.status() == WL_CONNECTED);
   if (wifiUp != wasWifi) {
@@ -456,7 +475,7 @@ void loop() {
     }
   }
 
-  // 3. MQTT: ett försök var 5:e sekund när WiFi är uppe, annars mqtt.loop().
+  // 4. MQTT: ett försök var 5:e sekund när WiFi är uppe, annars mqtt.loop().
   static uint32_t lastTry = 0;
   if (wifiUp) {
     if (!mqtt.connected()) {
@@ -469,7 +488,7 @@ void loop() {
     }
   }
 
-  // 4. Status var 30:e sekund och direkt när reläet byter läge.
+  // 5. Status var 30:e sekund och direkt när reläet byter läge.
   static uint32_t lastStatus = 0;
   static bool     lastRelay  = false;
   if (millis() - lastStatus > STATUS_EVERY_MS || relayOn != lastRelay) {
