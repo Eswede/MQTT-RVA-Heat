@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-MQTT RVA Heat: en egen "Ngenic Tune-ersättare" i EN Python-fil.
+MQTT RVA Heat: en egen fristående värmeregulator i EN Python-fil.
 
 - Prenumererar på MQTT (konfigurerbart per roll, via webgränssnittet):
   ute-temp, T1/T2, fjv-flöde, fjv-effekt, tappvattenflöde (m3/h), ev. inomhustemp
@@ -1229,7 +1229,7 @@ async def csrf_guard(request, call_next):
 if hasattr(app, "middleware"):          # teststubben saknar middleware
     app.middleware("http")(csrf_guard)
 
-# v0.20: mobil-först, Ngenic Tune-inspirerat mörkt tema (guldaccent).
+# v0.20: mobil-först, mörkt tema med guldaccent.
 CSS = """
 :root{--bg:#121212;--card:#2d2d2d;--line:#3f3f3f;--mut:#9e9e9e;--gold:#f5c518}
 *{box-sizing:border-box}
