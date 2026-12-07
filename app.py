@@ -171,7 +171,7 @@ DEFAULT_CONFIG = {
         "boost_coast_s": 1800,               # antagen eftersläpningstid (lärs vid behov)
         "netfault_flow_lh": 20.0,    # T1-dipp = nätfel bara vid flöde över detta (stagnation annars)
         "power_backup_kw": 12.0,     # effekt-backup när tappmätaren är färsk och säger 0.0
-        # v0.23 (eco-läge): schema i ET, optimal start, felsäker fallback
+        # v0.23 (eco-läge): schema i MRH, optimal start, felsäker fallback
         "next_target": None,       # {"target_c", "at": "HH:MM"} dagligen | {"target_c", "deadline": ISO} engång
         "fallback_target_c": 23.0, # passerad engångs-deadline utan nytt mål => detta mål (varmt hus)
         "fallback_grace_s": 7200,  # ...med högst 2 h försening
@@ -1037,7 +1037,7 @@ def control_loop():
                 nt_ts, nt_eta = run_schedule(a, kold, room_now, time.time(),
                                              CONFIG["location"].get("tz"))
                 # v0.22: shadow-/settle-frysen behöver veta (a) vilket läge
-                # ET kör i och (b) hur länge sedan börvärdet ändrades.
+                # MRH kör i och (b) hur länge sedan börvärdet ändrades.
                 sp_ts = a.get("setpoint_ts")
                 setpoint_age_s = (time.time() - sp_ts) if sp_ts else None
                 reg, dirty = auto_regulate(a, indoor, ar_hist, kold, pw,
@@ -1096,7 +1096,7 @@ def control_loop():
                     if reg["frozen"] == "shadow":
                         log_change("frozen",
                                    "inlärning fryst: shadow-läge - bias lär "
-                                   "inte när ET inte styr (felet kan inte "
+                                   "inte när MRH inte styr (felet kan inte "
                                    "stängas), balanseffekten lär vidare")
                     else:
                         log_change("frozen",

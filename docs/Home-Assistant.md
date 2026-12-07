@@ -7,7 +7,7 @@ setpoint clears the schedule):
 ```yaml
 automation:
   # Weekday rhythm: home 05:30 -> job 08:00 -> home 16:30 -> night 23:00
-  - alias: "ET hemma 05:30"
+  - alias: "MRH hemma 05:30"
     trigger: [{ platform: time, at: "05:30:00" }]
     action:
       - service: mqtt.publish
@@ -17,7 +17,7 @@ automation:
           topic: "mqtt-rva-heat/cmd/next_target"
           payload: '{"target_c": 19.0, "at": "08:00"}'
 
-  - alias: "ET jobb 08:00"
+  - alias: "MRH jobb 08:00"
     trigger: [{ platform: time, at: "08:00:00" }]
     condition: [{ condition: time, weekday: ["mon","tue","wed","thu","fri"] }]
     action:
@@ -28,7 +28,7 @@ automation:
           topic: "mqtt-rva-heat/cmd/next_target"
           payload: '{"target_c": 23.0, "at": "16:30"}'
 
-  - alias: "ET natt 23:00"
+  - alias: "MRH natt 23:00"
     trigger: [{ platform: time, at: "23:00:00" }]
     action:
       - service: mqtt.publish

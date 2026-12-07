@@ -77,16 +77,16 @@ v0.22 (1/12 2026, efter 12°-testet: shadow-artefakt + två falska vakter):
   är okänt (mätare borta). Värmare-laddning (1/12 07:30: 14,5 kW / 483
   l/h vid mätare 0.0) gaterar fortfarande.
 
-v0.23 (1/12 2026, eco-läge: schema i ET, optimal start, felsäker fallback):
+v0.23 (1/12 2026, eco-läge: schema i MRH, optimal start, felsäker fallback):
 - CMD/NEXT_TARGET - HA SKICKAR AVSIKT, INTE UTFÖRANDE: vid schemalagda
   byten sänder HA BÅDE cmd/setpoint (aktuellt mål) OCH cmd/next_target:
   JSON {"target_c": 23.0, "at": "05:30"} = dagligen återkommande, eller
   {"target_c": 23.0, "deadline": "2026-12-24T05:30"} = engång. Enbart
   cmd/setpoint (manuell slider, "borta") RENSAR schemat: manuellt vinner
   tills nästa schemalagda byte. Ingen minuts-push från HA längre.
-- OPTIMAL START: ET räknar själv ut när återhämtningen ska börja:
+- OPTIMAL START: MRH räknar själv ut när återhämtningen ska börja:
   eta = max(0, nästa mål - rum) / k_upp[band] + prewarm_margin_s. När
-  nu + eta >= deadline byter ET setpointet internt (settle-klockan från
+  nu + eta >= deadline byter MRH setpointet internt (settle-klockan från
   v0.22 slår, reglercentralen + P-led gör jobbet). Ingen puls från HA
   krävs: återgången från natt-/jobb-eco ÖVERLEVER att HA ligger nere.
 - FELSAKER FALLBACK: engångs-deadline som passerat med mer än
