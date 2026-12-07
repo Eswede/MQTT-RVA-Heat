@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Erik Tune v0.18: regressions- och logiktester (ren Python, inga extra paket).
+"""MQTT RVA Heat v0.18: regressions- och logiktester (ren Python, inga extra paket).
 
 Körs antingen med pytest eller direkt:
     python3 tests/test_regulator.py          (eller: pytest tests/test_regulator.py -q)
@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE.parent))
 
 # v0.25: varje korning ska bo*rja tomt - egen temporar katalog per process,
 # aldrig /data och aldrig en andra korning mot samma katalog.
-os.environ["ERIK_DATA"] = tempfile.mkdtemp(prefix="erik-tune-test-")
+os.environ["ERIK_DATA"] = tempfile.mkdtemp(prefix="mqtt-rva-heat-test-")
 
 
 # ---------------------------------------------------------------------------
@@ -842,7 +842,7 @@ def test_load_config_backfills_old_config():
     # Eriks värden (bands, p_bal, topics, broker).
     old = {
         "mqtt": {"host": "192.168.8.149", "port": 1883, "user": "",
-                 "pass": "", "client_id": "erik-tune", "explorer": "off"},
+                 "pass": "", "client_id": "mqtt-rva-heat", "explorer": "off"},
         "location": {"lat": 60.4858, "lon": 15.4342, "tz": "Europe/Stockholm",
                      "place": "Borlänge"},
         "topics": {"ute_temp_c": "ha/sensor/ute/state", "fjv_power_kw":
@@ -937,20 +937,20 @@ def test_discovery_includes_givare_v019():
     app.publish_discovery(_ClientStub())
     cfgs = {t: json.loads(p) for t, p in PUBLISHED
             if t.startswith("homeassistant/sensor/")}
-    for uid, topic in (("erik_tune_ute_temp_c", "erik-tune/ute/temp_c"),
-                       ("erik_tune_room_temp_c", "erik-tune/room/temp_c"),
-                       ("erik_tune_room_ar_c", "erik-tune/room/ar_c"),
-                       ("erik_tune_room_bor_c", "erik-tune/room/bor_c")):
+    for uid, topic in (("mqtt_rva_heat_ute_temp_c", "mqtt-rva-heat/ute/temp_c"),
+                       ("mqtt_rva_heat_room_temp_c", "mqtt-rva-heat/room/temp_c"),
+                       ("mqtt_rva_heat_room_ar_c", "mqtt-rva-heat/room/ar_c"),
+                       ("mqtt_rva_heat_room_bor_c", "mqtt-rva-heat/room/bor_c")):
         c = cfgs[f"homeassistant/sensor/{uid}/config"]
         assert c["state_topic"] == topic
         assert c["device_class"] == "temperature" and c["unit_of_measurement"] == "°C"
-        assert c["device"]["identifiers"] == ["erik-tune"]
+        assert c["device"]["identifiers"] == ["mqtt-rva-heat"]
     # hela upplagan: 14 sensorer (13 + Nästa mål, v0.23) + 2 number-sliders
     assert len(cfgs) == 14
     # v0.23: Nästa mål plockar målet ur JSON-payloaden + allt som attribut
-    c = cfgs["homeassistant/sensor/erik_tune_next_target_c/config"]
+    c = cfgs["homeassistant/sensor/mqtt_rva_heat_next_target_c/config"]
     assert c["value_template"] == "{{ value_json.target_c }}"
-    assert c["json_attributes_topic"] == "erik-tune/next_target/json"
+    assert c["json_attributes_topic"] == "mqtt-rva-heat/next_target/json"
     assert sum(1 for t, _ in PUBLISHED
                if t.startswith("homeassistant/number/")) == 2
 
@@ -1044,7 +1044,7 @@ def test_webapp_static_files_v020():
     r = app.static_file("manifest.webmanifest")
     assert r.filename.name == "manifest.webmanifest"
     assert r.media_type == "application/manifest+json"
-    assert '"name": "Erik Tune"' in r.filename.read_text(encoding="utf-8")
+    assert '"name": "MQTT RVA Heat"' in r.filename.read_text(encoding="utf-8")
     for f in ("hero.svg", "sw.js", "app.js", "icon-192.png", "icon-512.png"):
         assert (app._STATIC_DIR / f).is_file(), f
     assert app.static_file("hero.svg").media_type == "image/svg+xml"
@@ -1264,24 +1264,24 @@ def test_handle_cmd_next_target_v023():
     app.CONFIG["auto"]["setpoint_c"] = 23.0
     app.CONFIG["auto"]["next_target"] = {"target_c": 23.0, "at": "05:30"}
     app.handle_cmd(app.client, types.SimpleNamespace(
-        topic="erik-tune/cmd/setpoint", payload=b"19.0"))
+        topic="mqtt-rva-heat/cmd/setpoint", payload=b"19.0"))
     assert app.CONFIG["auto"]["setpoint_c"] == 19.0
     assert app.CONFIG["auto"]["next_target"] is None   # manuellt vinner
     assert app.CONFIG["auto"].get("setpoint_ts") is not None
     app.handle_cmd(app.client, types.SimpleNamespace(
-        topic="erik-tune/cmd/next_target",
+        topic="mqtt-rva-heat/cmd/next_target",
         payload=b'{"target_c": 23.0, "at": "05:30"}'))
     assert app.CONFIG["auto"]["next_target"] == \
         {"target_c": 23.0, "at": "05:30"}
     # ogiltig next_target ändrar inget
     app.handle_cmd(app.client, types.SimpleNamespace(
-        topic="erik-tune/cmd/next_target", payload=b'{"target_c": 99}'))
+        topic="mqtt-rva-heat/cmd/next_target", payload=b'{"target_c": 99}'))
     assert app.CONFIG["auto"]["next_target"] == \
         {"target_c": 23.0, "at": "05:30"}
     # samma setpoint igen (ET redan växlat internt): schemat består
     app.CONFIG["auto"]["setpoint_c"] = 23.0
     app.handle_cmd(app.client, types.SimpleNamespace(
-        topic="erik-tune/cmd/setpoint", payload=b"23.0"))
+        topic="mqtt-rva-heat/cmd/setpoint", payload=b"23.0"))
     assert app.CONFIG["auto"]["next_target"] == \
         {"target_c": 23.0, "at": "05:30"}
     # städning åt nästa test
@@ -1456,22 +1456,22 @@ def test_bias_frozen_when_injector_stale_v026():
 
 def test_on_message_esp32_status_and_lwt_v026():
     import types as _t
-    esp = _t.SimpleNamespace(topic="erik-tune/esp32/status",
+    esp = _t.SimpleNamespace(topic="mqtt-rva-heat/esp32/status",
                              payload=b'{"relay": true, "temp_applied_c": 3.15, "code": 108}')
     app.on_message(None, None, esp)
     st = app._state["esp32"]
     assert st["relay"] is True and st["code"] == 108 and st["ts"] > 0
     # LWT sparas separat och överlever nästa status
-    lwt = _t.SimpleNamespace(topic="erik-tune/esp32/lwt", payload=b"offline")
+    lwt = _t.SimpleNamespace(topic="mqtt-rva-heat/esp32/lwt", payload=b"offline")
     app.on_message(None, None, lwt)
     assert app._state["esp32"]["lwt"] == "offline"
-    esp2 = _t.SimpleNamespace(topic="erik-tune/esp32/status",
+    esp2 = _t.SimpleNamespace(topic="mqtt-rva-heat/esp32/status",
                               payload=b'{"relay": false, "reason": "hj\u00e4rnan offline (LWT)"}')
     app.on_message(None, None, esp2)
     st2 = app._state["esp32"]
     assert st2["relay"] is False and st2["lwt"] == "offline"   # lwt kvar
     # ogiltig payload kastas inte in i state
-    bad = _t.SimpleNamespace(topic="erik-tune/esp32/status", payload=b"tras")
+    bad = _t.SimpleNamespace(topic="mqtt-rva-heat/esp32/status", payload=b"tras")
     before = dict(app._state["esp32"])
     app.on_message(None, None, bad)
     assert app._state["esp32"] == before
@@ -1555,12 +1555,12 @@ def test_on_connect_subscribes_esp32_always_v0273():
 
     app.CONFIG["mqtt"]["explorer"] = "off"   # utforskaren AV
     app.on_connect(_C(), None, None, _ok_rc(), None)
-    assert "erik-tune/esp32/status" in subs and "erik-tune/esp32/lwt" in subs
+    assert "mqtt-rva-heat/esp32/status" in subs and "mqtt-rva-heat/esp32/lwt" in subs
     assert "#" not in subs                    # utforskaren ska inte vara på
     subs.clear()
     app.CONFIG["mqtt"]["explorer"] = "on"
     app.on_connect(_C(), None, None, _ok_rc(), None)
-    assert "#" in subs and "erik-tune/esp32/status" in subs
+    assert "#" in subs and "mqtt-rva-heat/esp32/status" in subs
 
 
 def _ok_rc():

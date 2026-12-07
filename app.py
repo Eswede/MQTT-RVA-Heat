@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Erik Tune: en egen "Ngenic Tune-ersättare" i EN Python-fil.
+MQTT RVA Heat: en egen "Ngenic Tune-ersättare" i EN Python-fil.
 
 - Prenumererar på MQTT (konfigurerbart per roll, via webgränssnittet):
   ute-temp, T1/T2, fjv-flöde, fjv-effekt, tappvattenflöde (m3/h), ev. inomhustemp
@@ -14,13 +14,13 @@ Erik Tune: en egen "Ngenic Tune-ersättare" i EN Python-fil.
 - Webgränssnitt (svenska) port 8080: dashboard, MQTT-koppling, topics, tuning.
 
 MQTT-kontrakt:
-  erik-tune/inject/temp_c     retain, QoS1   fejkad utetemp (ESP32/digipoten prenumerar)
-  erik-tune/influence/c       retain, QoS1   Inject - verklig utetemp
-  erik-tune/mode              retain         shadow | active
-  erik-tune/heartbeat         retain + LWT   "online"/"offline"
-  erik-tune/koldfaktor/c      retain         köldfaktorn just nu (beräknas: ingen API har den)
-  erik-tune/forecast/koldfaktor_c retain     köldfaktorn på prognoshorisonten
-  erik-tune/weather/now       retain, JSON   aktuellt väder + koldfaktorserien + prognos
+  mqtt-rva-heat/inject/temp_c     retain, QoS1   fejkad utetemp (ESP32/digipoten prenumerar)
+  mqtt-rva-heat/influence/c       retain, QoS1   Inject - verklig utetemp
+  mqtt-rva-heat/mode              retain         shadow | active
+  mqtt-rva-heat/heartbeat         retain + LWT   "online"/"offline"
+  mqtt-rva-heat/koldfaktor/c      retain         köldfaktorn just nu (beräknas: ingen API har den)
+  mqtt-rva-heat/forecast/koldfaktor_c retain     köldfaktorn på prognoshorisonten
+  mqtt-rva-heat/weather/now       retain, JSON   aktuellt väder + koldfaktorserien + prognos
 
 Säkerhet: "shadow" är default. Mode "active" är bara en markering för
 ESP32-sidan; själva watchdog-logiken (heartbeat-timeout -> digipot till fast
@@ -126,13 +126,13 @@ v0.23 (1/12 2026, eco-läge: schema i ET, optimal start, felsäker fallback):
   köldfaktor +5, avtagande till 0,3 K/h vid -20: överskottseffekten
   kryper i kyla). Interpoleras mellan band. Lärs inte ännu (v0.24-
   kandidat) - justera i config när rumsdata finns.
-- MQTT: erik-tune/next_target/json (retain): target_c, at/deadline,
-  eta_s, deadline_iso + discovery-sensor "Erik Tune Nästa mål".
+- MQTT: mqtt-rva-heat/next_target/json (retain): target_c, at/deadline,
+  eta_s, deadline_iso + discovery-sensor "MQTT RVA Heat Nästa mål".
 - KRAV: v0.22 (settle-frysen) - alla schemabyten fryser bias-lärandet
   i 2 h, så ingen transient matar band-minnet.
 
 v0.24 (5/12 2026, efter kodgranskning inför ESP32-injektorn):
-- ESP32-KONTRAKT: nytt topic erik-tune/inject/json (retain, QoS1) varje
+- ESP32-KONTRAKT: nytt topic mqtt-rva-heat/inject/json (retain, QoS1) varje
   cykel: {"temp_c", "influence_c", "mode", "ts", "seq", "valid_s"}.
   Tidsstämpel + löpnummer gör att ESP32:n kan avgöra om värdet är FÄRSKT
   (även efter omstart, då retained-värdet kan vara gammalt). Saknas ute-
@@ -212,7 +212,8 @@ from markupsafe import Markup
 # Konfiguration och beständighet
 # --------------------------------------------------------------------------
 
-DATA = Path(os.environ.get("ERIK_DATA", "/data"))
+# v0.28: nytt env-namn MQTT_RVA_HEAT_DATA, ERIK_DATA funkar kvar (bakåtkompatibelt)
+DATA = Path(os.environ.get("MQTT_RVA_HEAT_DATA") or os.environ.get("ERIK_DATA") or "/data")
 CONFIG_PATH = DATA / "config.json"
 DB_PATH = DATA / "samples.db"
 HEARTBEAT_FILE = DATA / "heartbeat"
@@ -221,7 +222,7 @@ DATA.mkdir(parents=True, exist_ok=True)
 WEB_PORT = int(os.environ.get("ERIK_PORT", "8080"))
 CYCLE_S = 60  # injektionsberäkning/publicering/logging
 
-# ---- logg rakt till stdout: `docker logs erik-tune` -----------------------------
+# ---- logg rakt till stdout: `docker logs mqtt-rva-heat` -----------------------------
 _log_states: dict = {}    # nyckel -> senaste meddelandet (endast ändringar loggas)
 _log_first: set = set()  # roller som redan loggats första gången
 _log_lock = threading.Lock()  # _log_states/_log_first nås från flera trådar
@@ -255,7 +256,9 @@ ROLES = {
 
 DEFAULT_CONFIG = {
     "mqtt": {"host": "", "port": 1883, "user": "", "pass": "",
-             "client_id": "erik-tune", "explorer": "on",
+             "client_id": "mqtt-rva-heat",
+             "topic_prefix": "mqtt-rva-heat",   # v0.28: alla egna topics ligger under detta prefix
+             "explorer": "on",
              "explorer_window_s": 86400},  # v0.26 (#8): topics äldre än så gallras; 0 = behåll alla
     "location": {"lat": 60.4858, "lon": 15.4342, "tz": "Europe/Stockholm",
                  "place": "Borlänge (default)"},
@@ -392,6 +395,15 @@ def save_config(cfg) -> None:
 
 CONFIG = load_config()
 
+# v0.28: MQTT-prefix konfigurerbart (mqtt.topic_prefix); alla egna topics
+# byggs via T("...") så namnbytet bara är en config-ändring.
+PREFIX = str(CONFIG["mqtt"].get("topic_prefix") or "mqtt-rva-heat")
+
+
+def T(suffix: str) -> str:
+    """Bygg ett eget MQTT-topic under det konfigurerade prefixet."""
+    return f"{PREFIX}/{suffix}"
+
 # --------------------------------------------------------------------------
 # Körningstillstånd
 # --------------------------------------------------------------------------
@@ -407,7 +419,7 @@ _state = {
     "last_calc": 0,
     "last_weather_ok": 0,
     "weather_stale": False,
-    "esp32": {},          # v0.26: senast mottagna erik-tune/esp32/status (+lwt, ts)
+    "esp32": {},          # v0.26: senast mottagna mqtt-rva-heat/esp32/status (+lwt, ts)
     "injector_stale": False,  # v0.26: ESP32 svarar inte / offline -> frys inlärning
     "last_learn": 0,      # regulatorn: senaste lärtillfället (bands-minnet)
     "last_reg": None,     # senaste reglersvar (dashboarden)
@@ -489,9 +501,9 @@ _NOISE_KEYS = {"rssi", "linkquality", "lqi", "battery", "voltage",
 def record_seen(msg) -> None:
     """Minnestabell över allt som publicerats (topicutforskaren i webb-UI:t).
     JSON-objekt med numeriska värden bryts ut per nyckel i 'fields'.
-    Eget/styrtopic (erik-tune/) loggas inte: det ar bokföring av egna
+    Eget/styrtopic (mqtt-rva-heat/) loggas inte: det ar bokföring av egna
     utmatningar, inte ingangar."""
-    if msg.topic.startswith("erik-tune/"):
+    if msg.topic.startswith(T("")):
         return
     try:
         payload = msg.payload.decode("utf-8", "replace")[:80]
@@ -561,7 +573,7 @@ def discovery_cfg(unique_id, name, state_topic, uom, device_class=None):
     cfg = {
         "name": name, "unique_id": unique_id, "state_topic": state_topic,
         "unit_of_measurement": uom, "state_class": "measurement",
-        "device": {"identifiers": ["erik-tune"], "name": "Erik Tune",
+        "device": {"identifiers": ["mqtt-rva-heat"], "name": "MQTT RVA Heat",
                    "model": "Egen Tune-kopia", "manufacturer": "Erik Olsson"},
     }
     if device_class:
@@ -575,42 +587,42 @@ def publish_discovery(client):
     ph = max(1, int(CONFIG["injector"].get("pre_hours", 6)))
     pre = "homeassistant/sensor"
     items = [
-        ("erik_tune_inject_temp_c", "Erik Tune Injected Outdoor",
-         "erik-tune/inject/temp_c", "°C", "temperature"),
-        ("erik_tune_influence_c", "Erik Tune Influence",
-         "erik-tune/influence/c", "°C", "temperature"),
-        ("erik_tune_koldfaktor_c", "Erik Tune Köldfaktor",
-         "erik-tune/koldfaktor/c", "°C", "temperature"),
-        ("erik_tune_solar_wm2", "Erik Tune Solinstrålning",
-         "erik-tune/solar/wm2", "W/m²", "irradiance"),
-        ("erik_tune_forecast_solar_wm2",
-         f"Erik Tune Solinstrålningprognos ({ph} h)",
-         "erik-tune/forecast/solar_wm2", "W/m²", "irradiance"),
-        ("erik_tune_forecast_temp_c",
-         f"Erik Tune Prognostemp ({ph} h)",
-         "erik-tune/forecast/temp_c", "°C", "temperature"),
-        ("erik_tune_forecast_drop_c",
-         f"Erik Tune Prognosändring ({ph} h)",
-         "erik-tune/forecast/drop_c", "°C", None),
-        ("erik_tune_forecast_koldfaktor_c",
-         f"Erik Tune Köldfaktorprognos ({ph} h)",
-         "erik-tune/forecast/koldfaktor_c", "°C", "temperature"),
-        ("erik_tune_mode", "Erik Tune Mode",
-         "erik-tune/mode", None, None),
-        ("erik_tune_ute_temp_c", "Erik Tune Utetemperatur",
-         "erik-tune/ute/temp_c", "°C", "temperature"),
-        ("erik_tune_room_temp_c", "Erik Tune Rumstemperatur",
-         "erik-tune/room/temp_c", "°C", "temperature"),
-        ("erik_tune_room_ar_c", "Erik Tune Rumstemp filtrerad",
-         "erik-tune/room/ar_c", "°C", "temperature"),
-        ("erik_tune_room_bor_c", "Erik Tune Börvärde",
-         "erik-tune/room/bor_c", "°C", "temperature"),
-        ("erik_tune_next_target_c", "Erik Tune Nästa mål",
-         "erik-tune/next_target/json", "°C", None),
+        ("mqtt_rva_heat_inject_temp_c", "MQTT RVA Heat Injected Outdoor",
+         T("inject/temp_c"), "°C", "temperature"),
+        ("mqtt_rva_heat_influence_c", "MQTT RVA Heat Influence",
+         T("influence/c"), "°C", "temperature"),
+        ("mqtt_rva_heat_koldfaktor_c", "MQTT RVA Heat Köldfaktor",
+         T("koldfaktor/c"), "°C", "temperature"),
+        ("mqtt_rva_heat_solar_wm2", "MQTT RVA Heat Solinstrålning",
+         T("solar/wm2"), "W/m²", "irradiance"),
+        ("mqtt_rva_heat_forecast_solar_wm2",
+         f"MQTT RVA Heat Solinstrålningprognos ({ph} h)",
+         T("forecast/solar_wm2"), "W/m²", "irradiance"),
+        ("mqtt_rva_heat_forecast_temp_c",
+         f"MQTT RVA Heat Prognostemp ({ph} h)",
+         T("forecast/temp_c"), "°C", "temperature"),
+        ("mqtt_rva_heat_forecast_drop_c",
+         f"MQTT RVA Heat Prognosändring ({ph} h)",
+         T("forecast/drop_c"), "°C", None),
+        ("mqtt_rva_heat_forecast_koldfaktor_c",
+         f"MQTT RVA Heat Köldfaktorprognos ({ph} h)",
+         T("forecast/koldfaktor_c"), "°C", "temperature"),
+        ("mqtt_rva_heat_mode", "MQTT RVA Heat Mode",
+         T("mode"), None, None),
+        ("mqtt_rva_heat_ute_temp_c", "MQTT RVA Heat Utetemperatur",
+         T("ute/temp_c"), "°C", "temperature"),
+        ("mqtt_rva_heat_room_temp_c", "MQTT RVA Heat Rumstemperatur",
+         T("room/temp_c"), "°C", "temperature"),
+        ("mqtt_rva_heat_room_ar_c", "MQTT RVA Heat Rumstemp filtrerad",
+         T("room/ar_c"), "°C", "temperature"),
+        ("mqtt_rva_heat_room_bor_c", "MQTT RVA Heat Börvärde",
+         T("room/bor_c"), "°C", "temperature"),
+        ("mqtt_rva_heat_next_target_c", "MQTT RVA Heat Nästa mål",
+         T("next_target/json"), "°C", None),
     ]
     for uid, name, topic, uom, dc in items:
         cfg = json.loads(discovery_cfg(uid, name, topic, uom, dc))
-        if uid == "erik_tune_next_target_c":
+        if uid == "mqtt_rva_heat_next_target_c":
             # v0.23: payloaden är JSON => plocka målet + allt som attribut
             cfg["value_template"] = "{{ value_json.target_c }}"
             cfg["json_attributes_topic"] = topic
@@ -622,32 +634,32 @@ def publish_discovery(client):
                        retain=True, qos=1)
     # Number-entitet: HA-slider som sätter offset (Påverkan) via MQTT
     num = {
-        "name": "Erik Tune Påverkan", "unique_id": "erik_tune_offset",
-        "state_topic": "erik-tune/offset/c",
-        "command_topic": "erik-tune/cmd/offset",
+        "name": "MQTT RVA Heat Påverkan", "unique_id": "mqtt_rva_heat_offset",
+        "state_topic": T("offset/c"),
+        "command_topic": T("cmd/offset"),
         "min": -10.0, "max": 10.0, "step": 0.1, "mode": "slider",
         "unit_of_measurement": "°C",
-        "device": {"identifiers": ["erik-tune"], "name": "Erik Tune",
+        "device": {"identifiers": ["mqtt-rva-heat"], "name": "MQTT RVA Heat",
                    "model": "Egen Tune-kopia", "manufacturer": "Erik Olsson"},
     }
-    client.publish("homeassistant/number/erik_tune_offset/config",
+    client.publish("homeassistant/number/mqtt_rva_heat_offset/config",
                    json.dumps(num), retain=True, qos=1)
     # Number-entitet: Bör-värdet (mål-rumstemperatur), styrbar från HA
     num2 = dict(num)
-    num2.update({"name": "Erik Tune Börvärde",
-                 "unique_id": "erik_tune_borvarde",
+    num2.update({"name": "MQTT RVA Heat Börvärde",
+                 "unique_id": "mqtt_rva_heat_borvarde",
                  "device_class": "temperature",
                  "min": 10.0, "max": 30.0, "step": 0.5,
-                 "state_topic": "erik-tune/setpoint/c",
-                 "command_topic": "erik-tune/cmd/setpoint"})
-    client.publish("homeassistant/number/erik_tune_borvarde/config",
+                 "state_topic": T("setpoint/c"),
+                 "command_topic": T("cmd/setpoint")})
+    client.publish("homeassistant/number/mqtt_rva_heat_borvarde/config",
                    json.dumps(num2), retain=True, qos=1)
 
 
 def handle_cmd(client, msg) -> None:
     """MQTT-kommandon (t.ex. från HA): cmd/offset <- tal, cmd/mode <- shadow|active."""
     payload = msg.payload.decode("utf-8", "replace").strip()
-    sub = msg.topic[len("erik-tune/cmd/"):]
+    sub = msg.topic[len(T("cmd/")):]
     with _cfg_lock:          # v0.24: MQTT-tråden muterar CONFIG under lås
         changed = _apply_cmd(sub, payload)
         if changed:
@@ -709,26 +721,26 @@ def publish_state(client=None) -> None:
         client = globals().get("client")
     if client is None:
         return
-    client.publish("erik-tune/offset/c", CONFIG["injector"]["offset_c"],
+    client.publish(T("offset/c"), CONFIG["injector"]["offset_c"],
                    retain=True, qos=1)
-    client.publish("erik-tune/mode", CONFIG["injector"]["mode"],
+    client.publish(T("mode"), CONFIG["injector"]["mode"],
                    retain=True, qos=1)
-    client.publish("erik-tune/setpoint/c", CONFIG["auto"]["setpoint_c"],
+    client.publish(T("setpoint/c"), CONFIG["auto"]["setpoint_c"],
                    retain=True, qos=1)
 
 
 def on_connect(client, userdata, flags, reason_code, properties):
     if not getattr(reason_code, "is_failure", True):
-        client.publish("erik-tune/heartbeat", "online", retain=True, qos=1)
+        client.publish(T("heartbeat"), "online", retain=True, qos=1)
         with _lock:
             _state["mqtt_connected"] = True
             _state["mqtt_error"] = ""
-        client.subscribe("erik-tune/cmd/#", qos=1)
+        client.subscribe(T("cmd/#"), qos=1)
         # v0.27.3: ESP32-injektorns status/LWT alltid, oberoende av utforskaren
         # (utforskaren prenumererar bara på # när den är på; utan den skulle
         # esp32/status aldrig nå hjärnan och chipen blev "ESP32: -")
-        client.subscribe("erik-tune/esp32/status", qos=1)
-        client.subscribe("erik-tune/esp32/lwt", qos=1)
+        client.subscribe(T("esp32/status"), qos=1)
+        client.subscribe(T("esp32/lwt"), qos=1)
         if CONFIG["mqtt"].get("explorer", "on") == "on":
             client.subscribe("#", qos=0)  # topicutforskaren: se allt på busen
         for role, spec in CONFIG["topics"].items():
@@ -759,12 +771,12 @@ def on_disconnect(client, userdata, flags, reason_code, properties):
 
 
 def on_message(client, userdata, msg):
-    if msg.topic.startswith("erik-tune/cmd/"):
+    if msg.topic.startswith(T("cmd/")):
         handle_cmd(client, msg)  # kommandon från HA (setpoint, mode)
         return
     # v0.26: ESP32-injektorns status/LWT konsumeras direkt (inte som roll):
     # granskningspunkt #5 - hjärnan ska veta vad injectorn gör.
-    if msg.topic == "erik-tune/esp32/status":
+    if msg.topic == T("esp32/status"):
         data = parse_esp32_status(msg.payload)
         if data is not None:
             with _lock:
@@ -774,7 +786,7 @@ def on_message(client, userdata, msg):
                     data["lwt"] = prev["lwt"]
                 _state["esp32"] = data
         return
-    if msg.topic == "erik-tune/esp32/lwt":
+    if msg.topic == T("esp32/lwt"):
         txt = msg.payload.decode("utf-8", "replace").strip()
         with _lock:
             esp = dict(_state["esp32"])
@@ -804,7 +816,7 @@ def build_client():
     c = CONFIG["mqtt"]
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                          client_id=c["client_id"])
-    client.will_set("erik-tune/heartbeat", "offline", qos=1, retain=True)
+    client.will_set(T("heartbeat"), "offline", qos=1, retain=True)
     if c["user"]:
         client.username_pw_set(c["user"], c["pass"])
     client.on_connect = on_connect
@@ -941,15 +953,15 @@ def poll_weather():
         }
         weather = dict(_state["weather"])
 
-    client.publish("erik-tune/koldfaktor/c", kold, retain=True, qos=1)
-    client.publish("erik-tune/forecast/koldfaktor_c", kold_h,
+    client.publish(T("koldfaktor/c"), kold, retain=True, qos=1)
+    client.publish(T("forecast/koldfaktor_c"), kold_h,
                    retain=True, qos=1)
-    client.publish("erik-tune/solar/wm2", round(rad, 1), retain=True, qos=1)
-    client.publish("erik-tune/forecast/solar_wm2", round(rad_h, 1),
+    client.publish(T("solar/wm2"), round(rad, 1), retain=True, qos=1)
+    client.publish(T("forecast/solar_wm2"), round(rad_h, 1),
                    retain=True, qos=1)
-    client.publish("erik-tune/forecast/temp_c", t_h, retain=True, qos=1)
-    client.publish("erik-tune/forecast/drop_c", drop, retain=True, qos=1)
-    client.publish("erik-tune/weather/now",
+    client.publish(T("forecast/temp_c"), t_h, retain=True, qos=1)
+    client.publish(T("forecast/drop_c"), drop, retain=True, qos=1)
+    client.publish(T("weather/now"),
                    json.dumps(weather, ensure_ascii=False), retain=True, qos=1)
     log(f"väder OK: {temp} C, köldfaktor {kold} C | prognos {horizon} h:"
         f" {t_h} C (sol {round(rad, 1)}/{round(rad_h, 1)} W/m2)")
@@ -1078,7 +1090,7 @@ def run_schedule(a, kold, room_c, now, tz_name):
 
 
 def inject_payload(inject_c, influence_c, mode, now, seq, publish_on=True):
-    """REN FUNKTION (v0.24): ESP32-kontraktet på erik-tune/inject/json.
+    """REN FUNKTION (v0.24): ESP32-kontraktet på mqtt-rva-heat/inject/json.
     temp_c = None betyder "styr inte" (ingen ute-temp, eller publicering
     av): ESP32:n släpper reläet direkt. valid_s = hur länge värdet gäller;
     ESP32:n ska behandla ts + valid_s < nu som utgånget (vakthund)."""
@@ -1242,12 +1254,12 @@ def control_loop():
             # inne är den konfigurerade inne-rollens senaste värde. Publiceras
             # varje cykel oavsett om auto/inject är på, så HA-graferna syns alltid.
             if ute_now is not None:
-                client.publish("erik-tune/ute/temp_c", round(ute_now, 2),
+                client.publish(T("ute/temp_c"), round(ute_now, 2),
                                retain=True, qos=1)
             if indoor is not None:
-                client.publish("erik-tune/room/temp_c", indoor[1],
+                client.publish(T("room/temp_c"), indoor[1],
                                retain=True, qos=1)
-            # v0.23: schemat ut på MQTT (discovery-sensor "Erik Tune Nästa
+            # v0.23: schemat ut på MQTT (discovery-sensor "MQTT RVA Heat Nästa
             # mål"); tomt retained-meddelande töcker sensorn vid inget schema.
             if a.get("next_target"):
                 ntp = dict(a["next_target"])
@@ -1259,19 +1271,19 @@ def control_loop():
                                 "tz", "Europe/Stockholm"))).isoformat()
                     except Exception:
                         ntp["deadline_iso"] = None
-                client.publish("erik-tune/next_target/json",
+                client.publish(T("next_target/json"),
                                json.dumps(ntp), retain=True, qos=1)
             else:
-                client.publish("erik-tune/next_target/json", "",
+                client.publish(T("next_target/json"), "",
                                retain=True, qos=1)
 
             batch = {}   # v0.24: cykelns mätvärden, EN commit i slutet
             if inject_c is not None and reg is not None:
                 inject_c, influence_c = apply_regulation(
                     inject_c, reg, ute_now, p)
-                client.publish("erik-tune/room/ar_c", reg["ar_c"],
+                client.publish(T("room/ar_c"), reg["ar_c"],
                                retain=True, qos=1)
-                client.publish("erik-tune/room/bor_c", reg["bor_c"],
+                client.publish(T("room/bor_c"), reg["bor_c"],
                                retain=True, qos=1)
                 batch["ar_c"] = reg["ar_c"]    # display/marsdata; regulatorn
                 batch["err_c"] = reg["err"]    # läser RÅ indoor_temp_c
@@ -1286,13 +1298,13 @@ def control_loop():
                     _state["influence_c"] = influence_c
                     _state["last_calc"] = time.time()
                 if publish_on:
-                    client.publish("erik-tune/inject/temp_c", inject_c,
+                    client.publish(T("inject/temp_c"), inject_c,
                                    retain=True, qos=1)
-                    client.publish("erik-tune/influence/c", influence_c,
+                    client.publish(T("influence/c"), influence_c,
                                    retain=True, qos=1)
-                client.publish("erik-tune/mode", CONFIG["injector"]["mode"],
+                client.publish(T("mode"), CONFIG["injector"]["mode"],
                                retain=True, qos=1)
-                client.publish("erik-tune/offset/c",
+                client.publish(T("offset/c"),
                                CONFIG["injector"]["offset_c"],
                                retain=True, qos=1)
                 batch["inject_c"] = inject_c
@@ -1300,10 +1312,10 @@ def control_loop():
             # v0.24: ESP32-kontraktet varje cykel, även utan värde (temp_c
             # null => ESP32 släpper reläet), med tidsstämpel och löpnummer.
             seq += 1
-            client.publish("erik-tune/inject/json", json.dumps(inject_payload(
+            client.publish(T("inject/json"), json.dumps(inject_payload(
                 inject_c, influence_c, CONFIG["injector"]["mode"],
                 time.time(), seq, publish_on)), retain=True, qos=1)
-            client.publish("erik-tune/heartbeat", "online", retain=True, qos=1)
+            client.publish(T("heartbeat"), "online", retain=True, qos=1)
             for role in ROLES:
                 val = get_sample(role)
                 if val is not None:
@@ -1349,7 +1361,7 @@ async def csrf_guard(request, call_next):
         if ok is False or (ok is None and path in _UNSAFE_GET):
             log_change("csrf", f"CSRF-vakt: avvisade {request.method} {path}"
                        f" (Origin/Referer {request.headers.get('origin') or request.headers.get('referer')})")
-            return HTMLResponse("403: begäran kom inte från Erik Tunes egna "
+            return HTMLResponse("403: begäran kom inte från MQTT RVA Heats egna "
                                 "sidor", status_code=403)
     return await call_next(request)
 
@@ -1438,9 +1450,9 @@ BASE_T = """<!doctype html><html lang="sv"><head><meta charset="utf-8">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Erik Tune">
-<title>Erik Tune</title><style>{{ css }}</style></head><body>
-<header><h1>Erik Tune
+<meta name="apple-mobile-web-app-title" content="MQTT RVA Heat">
+<title>MQTT RVA Heat</title><style>{{ css }}</style></head><body>
+<header><h1>MQTT RVA Heat
 <span class="dot {{ 'ok' if mqtt_ok else 'warn' }}" id="d-mqtt"
 title="MQTT {{ 'ansluten' if mqtt_ok else 'nere' }}"></span></h1></header>
 <main>{{ body }}</main>
@@ -1908,7 +1920,7 @@ TOPICS_T = """
 <label>Filtrera (sök i topic-namn eller värde)</label>
 <input name="q" value="{{ q }}">
 <label><input type="checkbox" name="showall" {{ allsel }}>
-Visa även HA-discovery, egna erik-tune och systemtopics</label>
+Visa även HA-discovery, egna mqtt-rva-heat och systemtopics</label>
 <button>Filtrera</button></form>
 <p class="muted">{{ n }} rader visas på sidan (av {{ total }} filtrerade;
 {{ seen_total }} topics sedda totalt; sortering: senast sedd först).
@@ -1942,7 +1954,7 @@ def topics(q: str = "", showall: str = "", page: int = 1):
     if not showall:
         items = [(t, d) for t, d in items if not (
             t.startswith("homeassistant/") and t.endswith("/config"))
-            and not t.startswith("erik-tune/")
+            and not t.startswith(T(""))
             and not t.startswith("$")]
     qf = (q or "").strip().lower()
     if qf:
@@ -2251,7 +2263,7 @@ def healthz():
 # --------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    log("Erik Tune startar: webb på port "
+    log("MQTT RVA Heat startar: webb på port "
         f"{WEB_PORT}, data i {DATA}, mqtt {CONFIG['mqtt']['host'] or 'ej satt'}"
         f" | mode {CONFIG['injector']['mode']}, reglering "
         f"{CONFIG['auto'].get('enabled', 'off')}")

@@ -1,7 +1,7 @@
 services:
-  erik-tune:
+  mqtt-rva-heat:
     build: .
-    container_name: erik-tune
+    container_name: mqtt-rva-heat
     restart: unless-stopped
     ports:
       - "8080:8080"
