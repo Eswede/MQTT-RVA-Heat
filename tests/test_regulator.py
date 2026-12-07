@@ -1570,6 +1570,57 @@ def _ok_rc():
 
 
 # ---------------------------------------------------------------------------
+# v1.1: boost med prediktiv broms (ingen översväng vid eco->comfort)
+# ---------------------------------------------------------------------------
+
+def _boost_reg(err_room=20.0, setpoint_age=60, **kw):
+    now = time.time()
+    a = _auto(setpoint_c=23.0, boost_on_setpoint_change="on",
+              boost_coast_s=1800, deadband_c=0.3)
+    a["k_upp"] = {"-5": 0.5}          # 0.5 K/h -> coast_c = 0.5*1800/3600 = 0.25 C
+    a.update(kw)
+    hist = [(now - 1700, err_room), (now - 60, err_room)]
+    return app.auto_regulate(a, (now, err_room), hist, -5.0, None, None,
+                             now, 0, mode="active",
+                             setpoint_age_s=setpoint_age)
+
+
+def test_boost_full_blast_when_far_from_target_v11():
+    reg, _ = _boost_reg(err_room=20.0, setpoint_age=60)   # err = 3.0 C
+    assert reg["boost"] is True
+    assert reg["corr"] == reg["corr"] and reg["corr"] > 2.0  # nära max (full fräs)
+
+
+def test_boost_brakes_in_time_no_overshoot_v11():
+    # err = 0.5 C, coast_c = 0.25, dödband 0.3 -> err - coast = 0.25 <= 0.3 => broms
+    reg, _ = _boost_reg(err_room=22.5, setpoint_age=60)
+    assert reg["boost"] is False
+    # och när felet är större än coast+dödband igen: boosta
+    reg2, _ = _boost_reg(err_room=22.0, setpoint_age=60)  # err=1.0 > 0.55
+    assert reg2["boost"] is True
+
+
+def test_boost_off_after_settle_and_in_shadow_v11():
+    reg, _ = _boost_reg(err_room=20.0, setpoint_age=8000)  # > settle_s 7200
+    assert reg["boost"] is False
+    now = time.time()
+    a = _auto(setpoint_c=23.0, boost_on_setpoint_change="on")
+    hist = [(now - 1700, 20.0), (now - 60, 20.0)]
+    reg2, _ = app.auto_regulate(a, (now, 20.0), hist, -5.0, None, None,
+                                now, 0, mode="shadow", setpoint_age_s=60)
+    assert reg2["boost"] is False
+    reg3, _ = app.auto_regulate(a, (now, 20.0), hist, -5.0, None, None,
+                                now, 0, mode="active", setpoint_age_s=60,
+                                injector_stale=True)
+    assert reg3["boost"] is False
+    # avstängd via config
+    a2 = _auto(setpoint_c=23.0)   # boost_on_setpoint_change default "off"
+    reg4, _ = app.auto_regulate(a2, (now, 20.0), hist, -5.0, None, None,
+                                now, 0, mode="active", setpoint_age_s=60)
+    assert reg4["boost"] is False
+
+
+# ---------------------------------------------------------------------------
 # Runner (pytest plockar upp samma funktioner automatiskt)
 # ---------------------------------------------------------------------------
 
