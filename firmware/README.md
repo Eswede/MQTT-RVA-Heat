@@ -52,3 +52,9 @@ Credentials live in `src/secrets.h` (gitignored) — copy from
 Flash (WROOM-1 N8R8, QSPI 8 MB): antingen Arduino IDE ("ESP32S3 Dev Module",
 QIO 8 MB) **eller** PlatformIO: `pio run -d firmware -t upload` — båda
 bygger samma variant (`platformio.ini`: flash qio 8MB, psram opi).
+
+## OTA-uppdatering (v1.1)
+
+Firmwaren har ArduinoOTA på port **3232** (lösenord = `OTA_PASS`, default `MQTT_PASS`).
+Fungerar när flashen är **QSPI** (WROOM-1 N8R8). Uppdatera via Arduino IDE
+(Tools → Port → nätverksport) eller `pio run -d firmware -t upload --upload-port <ip>`.
