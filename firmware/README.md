@@ -5,9 +5,9 @@ outdoor sensor (NTC 575 Ω @ 20 °C) for the heating controller, with a
 fail-safe relay that passes the real QAC31 through when the ESP32 is
 unpowered or releases it.
 
-## MQTT contract (erik-tune v0.24)
+## MQTT contract (mqtt-rva-heat v0.24)
 
-Subscribes to `erik-tune/inject/json` (retain, QoS 1):
+Subscribes to `mqtt-rva-heat/inject/json` (retain, QoS 1):
 
 ```json
 {"temp_c": -3.5, "influence_c": 1.2, "mode": "active", "ts": 1733400000, "seq": 42, "valid_s": 180}
@@ -17,9 +17,9 @@ Subscribes to `erik-tune/inject/json` (retain, QoS 1):
 - `temp_c = null` → release relay immediately
 - `ts + valid_s < now` (or no NTP time yet) → stale: release relay, never park at a fake value
 - watchdog runs first in every `loop()` pass: relay releases when `freshUntilMs` expires, even if WiFi/MQTT is down (`valid_s` min 90 s, counted from the brain's `ts`)
-- brain `erik-tune/heartbeat` = `offline` → release relay (LWT)
-- publishes JSON status to `erik-tune/esp32/status` (retain) and LWT on `erik-tune/esp32/lwt`
-- `erik-tune/esp32/cmd`: `{"r_ab": 9850, "r_w": 80}` saves digipot calibration to NVS; `{"test_code": 73}` sets a test code (only while relay is released)
+- brain `mqtt-rva-heat/heartbeat` = `offline` → release relay (LWT)
+- publishes JSON status to `mqtt-rva-heat/esp32/status` (retain) and LWT on `mqtt-rva-heat/esp32/lwt`
+- `mqtt-rva-heat/esp32/cmd`: `{"r_ab": 9850, "r_w": 80}` saves digipot calibration to NVS; `{"test_code": 73}` sets a test code (only while relay is released)
 
 ## Pins
 
@@ -38,7 +38,7 @@ from `QAC_A` to GND. Relay: COM → RVA plint 1, NO → `QAC_A`, NC → real QAC
 Wiper mapping (v2, with calibration): `R_wb = R·720/(720−R)`,
 `code = round((R_wb − r_w)·256 / r_ab)` with the Siemens NTC table
 interpolated in `qacResistance()`. `r_ab`/`r_w` are stored in NVS (defaults
-10000 Ω / 75 Ω) and can be calibrated via `erik-tune/esp32/cmd`.
+10000 Ω / 75 Ω) and can be calibrated via `mqtt-rva-heat/esp32/cmd`.
 
 ## Build
 

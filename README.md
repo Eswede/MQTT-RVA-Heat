@@ -1,15 +1,15 @@
-# Erik Tune
+# MQTT RVA Heat
 
 A self-hosted, single-file "smart heating brain": a DIY alternative to commercial
 smart heating controllers such as [Ngenic Tune](https://ngenic.se) for district
-heating substations. Erik Tune computes a **faked outdoor temperature**
+heating substations. MQTT RVA Heat computes a **faked outdoor temperature**
 ("Inject") from weather forecasts, wind chill and solar gain, publishes it over
 MQTT, and logs everything to SQLite. In active use, an ESP32 + digital
 potentiometer replaces the outdoor sensor signal of the heating controller
 (that hardware lives in [`firmware/`](firmware/) (PlatformIO, ESP32-S3) and
 [`kicad/`](kicad/) (schema/PCB); this repo is the brain).
 
-> Not affiliated with Ngenic AB. "Erik Tune" is a personal hobby project
+> Not affiliated with Ngenic AB. "MQTT RVA Heat" is a personal hobby project
 > inspired by how Ngenic Tune works.
 
 ## How it works
@@ -54,13 +54,13 @@ fireplace) and district-heating network faults detected as a T1 dip beyond
 
 - **Single Python file** (`app.py`) with everything: MQTT, weather, brain, web UI, logging
 - **MQTT with Home Assistant auto-discovery**: sensors appear under the device
-  "Erik Tune": *Injected Outdoor*, *Influence*, *Köldfaktor* (wind chill now),
+  "MQTT RVA Heat": *Injected Outdoor*, *Influence*, *Köldfaktor* (wind chill now),
   *Köldfaktorprognos* (wind chill at horizon), *Solinstrålning*, *Prognostemp*,
   *Prognosändring*, *Mode*, plus the raw sensors *Utetemperatur*,
   *Rumstemperatur*, *Rumstemp filtrerad*, *Börvärde* and *Nästa mål*
   (the next scheduled target, v0.23; names in the UI are Swedish)
 - **Eco schedule in the brain, not in HA (v0.23)**: HA sends *intent* (current
-  setpoint + next target with a clock time), Erik Tune owns the execution:
+  setpoint + next target with a clock time), MQTT RVA Heat owns the execution:
   optimal start from a learned-per-band heating rate, and a fail-safe warm
   fallback if a one-shot deadline passes without a new target. The return
   from a night setback survives HA being down. See *Eco schedule & eco mode*
@@ -97,7 +97,7 @@ full prompt, serve the UI over HTTPS with a certificate your phone trusts:
 1. Create a small CA and a certificate for the Pi's hostname (e.g. with
    `step-ca`, or `openssl` + your own CA)
 2. Put a reverse proxy (caddy/nginx) in front that terminates TLS for
-   `https://erik-tune.home.arpa` and proxies to `127.0.0.1:8080`, or pass
+   `https://mqtt-rva-heat.home.arpa` and proxies to `127.0.0.1:8080`, or pass
    `--ssl-certfile/--ssl-keyfile` to uvicorn
 3. Install the CA certificate on the phone once
    (Settings → Security → Install certificate)
@@ -111,51 +111,51 @@ port-forward it and never expose the proxy publicly.
 
 | Topic | Payload | Purpose |
 |---|---|---|
-| `erik-tune/inject/temp_c` | float, retain, QoS 1 | The faked outdoor temperature |
-| `erik-tune/influence/c` | float, retain | Inject − real outdoor temperature |
-| `erik-tune/mode` | `shadow` \| `active` | Publication-only marker |
-| `erik-tune/heartbeat` | `online`/`offline` | Retained + MQTT LWT |
-| `erik-tune/koldfaktor/c` | float | Wind chill right now |
-| `erik-tune/forecast/koldfaktor_c` | float | Wind chill at horizon (+N h) |
-| `erik-tune/weather/now` | JSON | Full weather: temp, wind, radiation, wind chill series |
-| `erik-tune/solar/wm2` | int | Shortwave radiation |
-| `erik-tune/inject/json` | JSON, retain, QoS 1 | ESP32-injektor-kontrakt (v0.24): `{"temp_c","influence_c","mode","ts","seq","valid_s"}`; `temp_c=null` = släpp reläet; `ts+valid_s < nu` = vakthund. Konsumeras av [`firmware/`](firmware/) |
-| `erik-tune/esp32/status` | JSON, retain | Status från ESP32-firmware v2: `{relay, temp_applied_c, r_target_ohm, code, r_code_ohm, seq_seen, reason, ntp, r_ab, r_w, uptime_s, rssi}`. **Hjärnan konsumerar denna (v0.26)**: chip på dashboarden, `esp32` + `injector_stale` i `/api/state`, och bias-inlärningen fryses när injectorn är stale/offline |
-| `erik-tune/esp32/lwt` | `online`/`offline`, retain, LWT | ESP32:ns egen anslutningsstatus |
-| `erik-tune/esp32/cmd` | JSON, QoS 1 | Kommandon till ESP32: `{"r_ab": 9850, "r_w": 80}` kalibrerar digipoten (sparas i NVS); `{"test_code": 73}` ställer testkod (bara när reläet är AV) |
-| `erik-tune/forecast/temp_c` | float | Forecast temperature at horizon |
-| `erik-tune/forecast/drop_c` | float | Forecast temp − current temp |
-| `erik-tune/ute/temp_c` | float, retain | Outdoor temp actually used (MQTT role or Open-Meteo fallback) |
-| `erik-tune/room/temp_c` | float, retain | Raw indoor temp from the configured indoor role |
-| `erik-tune/room/ar_c` | float, retain | Regulator's filtered room temp (30-min mean) |
-| `erik-tune/room/bor_c` | float, retain | The setpoint the regulator aims at |
-| `erik-tune/next_target/json` | JSON, retain | The active eco schedule: `{"target_c": 23.0, "at": "05:30", "eta_s": 4500, "deadline_iso": "..."}`; empty payload = no schedule |
-| `erik-tune/inject/json` | JSON, retain, QoS 1, every cycle (v0.24) | **The ESP32 contract**: `{"temp_c": 4.25, "influence_c": -1.0, "mode": "active", "ts": 1796400000, "seq": 812, "valid_s": 180}`. `temp_c: null` = do not drive (no outdoor temperature, or publishing off) |
+| `mqtt-rva-heat/inject/temp_c` | float, retain, QoS 1 | The faked outdoor temperature |
+| `mqtt-rva-heat/influence/c` | float, retain | Inject − real outdoor temperature |
+| `mqtt-rva-heat/mode` | `shadow` \| `active` | Publication-only marker |
+| `mqtt-rva-heat/heartbeat` | `online`/`offline` | Retained + MQTT LWT |
+| `mqtt-rva-heat/koldfaktor/c` | float | Wind chill right now |
+| `mqtt-rva-heat/forecast/koldfaktor_c` | float | Wind chill at horizon (+N h) |
+| `mqtt-rva-heat/weather/now` | JSON | Full weather: temp, wind, radiation, wind chill series |
+| `mqtt-rva-heat/solar/wm2` | int | Shortwave radiation |
+| `mqtt-rva-heat/inject/json` | JSON, retain, QoS 1 | ESP32-injektor-kontrakt (v0.24): `{"temp_c","influence_c","mode","ts","seq","valid_s"}`; `temp_c=null` = släpp reläet; `ts+valid_s < nu` = vakthund. Konsumeras av [`firmware/`](firmware/) |
+| `mqtt-rva-heat/esp32/status` | JSON, retain | Status från ESP32-firmware v2: `{relay, temp_applied_c, r_target_ohm, code, r_code_ohm, seq_seen, reason, ntp, r_ab, r_w, uptime_s, rssi}`. **Hjärnan konsumerar denna (v0.26)**: chip på dashboarden, `esp32` + `injector_stale` i `/api/state`, och bias-inlärningen fryses när injectorn är stale/offline |
+| `mqtt-rva-heat/esp32/lwt` | `online`/`offline`, retain, LWT | ESP32:ns egen anslutningsstatus |
+| `mqtt-rva-heat/esp32/cmd` | JSON, QoS 1 | Kommandon till ESP32: `{"r_ab": 9850, "r_w": 80}` kalibrerar digipoten (sparas i NVS); `{"test_code": 73}` ställer testkod (bara när reläet är AV) |
+| `mqtt-rva-heat/forecast/temp_c` | float | Forecast temperature at horizon |
+| `mqtt-rva-heat/forecast/drop_c` | float | Forecast temp − current temp |
+| `mqtt-rva-heat/ute/temp_c` | float, retain | Outdoor temp actually used (MQTT role or Open-Meteo fallback) |
+| `mqtt-rva-heat/room/temp_c` | float, retain | Raw indoor temp from the configured indoor role |
+| `mqtt-rva-heat/room/ar_c` | float, retain | Regulator's filtered room temp (30-min mean) |
+| `mqtt-rva-heat/room/bor_c` | float, retain | The setpoint the regulator aims at |
+| `mqtt-rva-heat/next_target/json` | JSON, retain | The active eco schedule: `{"target_c": 23.0, "at": "05:30", "eta_s": 4500, "deadline_iso": "..."}`; empty payload = no schedule |
+| `mqtt-rva-heat/inject/json` | JSON, retain, QoS 1, every cycle (v0.24) | **The ESP32 contract**: `{"temp_c": 4.25, "influence_c": -1.0, "mode": "active", "ts": 1796400000, "seq": 812, "valid_s": 180}`. `temp_c: null` = do not drive (no outdoor temperature, or publishing off) |
 
 ### ESP32 injector rules (v0.24)
 
 The injector must only switch to the faked sensor when **all** of these hold,
 and otherwise release the relay (real sensor connected):
 
-1. a message on `erik-tune/inject/json` has been *received* within `valid_s`
+1. a message on `mqtt-rva-heat/inject/json` has been *received* within `valid_s`
    seconds (watchdog on arrival time; a retained value after a reboot does
    not count until a new `seq` arrives),
 2. `mode == "active"`,
 3. `temp_c` is not `null`,
-4. `erik-tune/heartbeat` is not `offline` (LWT).
+4. `mqtt-rva-heat/heartbeat` is not `offline` (LWT).
 
 Clamp `temp_c` to the hardware range (the QAC31 injector covers +20 … −35 °C).
 `heartbeat` is re-published every cycle since v0.24, so it also tracks a
 stalled control loop, but the arrival-time watchdog above is the primary guard.
 
-Command topics (from HA, a slider or `mosquitto_pub`; all retained on the Erik Tune side via saved config):
+Command topics (from HA, a slider or `mosquitto_pub`; all retained on the MQTT RVA Heat side via saved config):
 
 | Topic | Payload | Effect |
 |---|---|---|
-| `erik-tune/cmd/offset` | float | Manual Influence offset (Påverkan) |
-| `erik-tune/cmd/mode` | `shadow` \| `active` | Publication-only marker |
-| `erik-tune/cmd/setpoint` | float 5–30 | **Manual** target room temperature. Clears the schedule (manual wins) unless followed by `cmd/next_target` |
-| `erik-tune/cmd/next_target` | JSON | The scheduled next target. `{"target_c": 23.0, "at": "05:30"}` recurs daily; `{"target_c": 23.0, "deadline": "2026-12-24T05:30"}` is one-shot. Invalid payloads are ignored, the previous schedule stands |
+| `mqtt-rva-heat/cmd/offset` | float | Manual Influence offset (Påverkan) |
+| `mqtt-rva-heat/cmd/mode` | `shadow` \| `active` | Publication-only marker |
+| `mqtt-rva-heat/cmd/setpoint` | float 5–30 | **Manual** target room temperature. Clears the schedule (manual wins) unless followed by `cmd/next_target` |
+| `mqtt-rva-heat/cmd/next_target` | JSON | The scheduled next target. `{"target_c": 23.0, "at": "05:30"}` recurs daily; `{"target_c": 23.0, "deadline": "2026-12-24T05:30"}` is one-shot. Invalid payloads are ignored, the previous schedule stands |
 
 Subscribable roles (configured in the UI): outdoor temperature, indoor
 temperature, heating supply/return (T1/T2), district heating flow (l/h), power
@@ -164,10 +164,10 @@ the outdoor temperature topic is empty, Open-Meteo's current temperature is used
 
 ## Eco schedule & eco mode (v0.23)
 
-Eco mode is built on one principle: **HA sends intent, Erik Tune owns
+Eco mode is built on one principle: **HA sends intent, MQTT RVA Heat owns
 execution and every failure mode.** HA never ramps a setpoint minute by
 minute; it publishes the current target and, at every scheduled transition,
-the next one. Erik Tune then:
+the next one. MQTT RVA Heat then:
 
 1. **Waits** and regulates toward the current setpoint.
 2. **Starts the recovery by itself** (optimal start): when
@@ -206,10 +206,10 @@ automation:
     trigger: [{ platform: time, at: "05:30:00" }]
     action:
       - service: mqtt.publish
-        data: { topic: "erik-tune/cmd/setpoint", payload: "23.0" }
+        data: { topic: "mqtt-rva-heat/cmd/setpoint", payload: "23.0" }
       - service: mqtt.publish
         data:
-          topic: "erik-tune/cmd/next_target"
+          topic: "mqtt-rva-heat/cmd/next_target"
           payload: '{"target_c": 19.0, "at": "08:00"}'
 
   - alias: "ET jobb 08:00"
@@ -217,20 +217,20 @@ automation:
     condition: [{ condition: time, weekday: ["mon","tue","wed","thu","fri"] }]
     action:
       - service: mqtt.publish
-        data: { topic: "erik-tune/cmd/setpoint", payload: "19.0" }
+        data: { topic: "mqtt-rva-heat/cmd/setpoint", payload: "19.0" }
       - service: mqtt.publish
         data:
-          topic: "erik-tune/cmd/next_target"
+          topic: "mqtt-rva-heat/cmd/next_target"
           payload: '{"target_c": 23.0, "at": "16:30"}'
 
   - alias: "ET natt 23:00"
     trigger: [{ platform: time, at: "23:00:00" }]
     action:
       - service: mqtt.publish
-        data: { topic: "erik-tune/cmd/setpoint", payload: "19.0" }
+        data: { topic: "mqtt-rva-heat/cmd/setpoint", payload: "19.0" }
       - service: mqtt.publish
         data:
-          topic: "erik-tune/cmd/next_target"
+          topic: "mqtt-rva-heat/cmd/next_target"
           payload: '{"target_c": 23.0, "at": "05:30"}'
 ```
 
@@ -243,14 +243,14 @@ script:
   et_borta:
     sequence:
       - service: mqtt.publish
-        data: { topic: "erik-tune/cmd/setpoint", payload: "19.0" }   # no next_target
+        data: { topic: "mqtt-rva-heat/cmd/setpoint", payload: "19.0" }   # no next_target
   et_hemma:
     sequence:
       - service: mqtt.publish
-        data: { topic: "erik-tune/cmd/setpoint", payload: "23.0" }
+        data: { topic: "mqtt-rva-heat/cmd/setpoint", payload: "23.0" }
 ```
 
-The *Erik Tune Nästa mål* sensor (auto-discovered) shows the pending target
+The *MQTT RVA Heat Nästa mål* sensor (auto-discovered) shows the pending target
 with `eta_s` (estimated recovery time) and `deadline_iso` as attributes —
 useful for a dashboard card and for an alert when a fallback fires.
 
@@ -280,15 +280,15 @@ from observed recoveries is a v0.24 candidate.
   split tap-stop backup threshold).
 - If you previously pushed the setpoint every minute from HA: stop. Send
   transitions only. The old per-minute ramp is superseded by optimal start.
-- Nothing here controls the substation while Erik Tune runs in `shadow`
+- Nothing here controls the substation while MQTT RVA Heat runs in `shadow`
   mode: the schedule is dry-run, but the log lines (`schemabyte`,
   `FELSAKER FALLBACK`) show exactly what it *would* do.
 
 ## Quick start (Docker)
 
 ```bash
-git clone https://github.com/Eswede/erik-tune.git
-cd erik-tune
+git clone https://github.com/Eswede/mqtt-rva-heat.git
+cd mqtt-rva-heat
 docker compose up -d --build
 ```
 
@@ -299,11 +299,11 @@ position (city search) and topic roles. Configuration is stored in
 Verify the flow with a broker on the LAN:
 
 ```bash
-mosquitto_sub -h <broker> -t 'erik-tune/#' -v
+mosquitto_sub -h <broker> -t 'mqtt-rva-heat/#' -v
 ```
 
 Within a minute you should see `heartbeat`, `inject/temp_c`, `influence/c` and
-the weather JSON on `erik-tune/weather/now`.
+the weather JSON on `mqtt-rva-heat/weather/now`.
 
 ### Home Assistant
 

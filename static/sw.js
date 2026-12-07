@@ -2,7 +2,7 @@
  * Nätverk först (värden ska vara färska), cache som offline-fallbak.
  * Registreras bara över HTTPS (eller localhost); på HTTP i LAN misslycksas
  * registreringen tyst och gränssnittet kör som vanlig webbsida. */
-var CACHE = 'erik-tune-v20';
+var CACHE = 'mqtt-rva-heat-v28';
 var ASSETS = ['/', '/static/app.js', '/static/hero.svg',
               '/static/manifest.webmanifest', '/static/icon-192.png',
               '/static/icon-512.png'];

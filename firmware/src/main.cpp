@@ -1,17 +1,17 @@
 /*
- * erik-tune injector v2 – ESP32-S3 + MCP41010 + relä som fejkar en Siemens QAC31
+ * mqtt-rva-heat injector v2 – ESP32-S3 + MCP41010 + relä som fejkar en Siemens QAC31
  * ==============================================================================
  *
  * VAD DEN GÖR
- *   Hjärnan (erik-tune, app.py v0.24) publicerar varje minut en fejkad
- *   utetemperatur på MQTT-topicen erik-tune/inject/json:
+ *   Hjärnan (mqtt-rva-heat, app.py v0.24) publicerar varje minut en fejkad
+ *   utetemperatur på MQTT-topicen mqtt-rva-heat/inject/json:
  *     {"temp_c": 4.25, "influence_c": -1.0, "mode": "active",
  *      "ts": 1796400000, "seq": 812, "valid_s": 180}
  *   Den här sketchen räknar om temperaturen till den resistans en QAC31 skulle
  *   ha, ställer digipoten (MCP41010) så att nätet (digipot || R_p) får den
  *   resistansen, och slår till reläet så att RVA:n ser den fejkade givaren.
  *
- * HÅRDVARA (kretskortet erik-tune-inject / EKB16-bygget)
+ * HÅRDVARA (kretskortet mqtt-rva-heat-inject / EKB16-bygget)
  *   MCP41010 via SPI:  CS = GPIO4, SCK = GPIO18, SI/MOSI = GPIO17
  *                      (GPIO23 finns INTE på ESP32-S3: S3 har GPIO 0-21, 26-48)
  *   Relä via BC547:    GPIO5 HÖG = relä PÅ  = fejkad givare (NO) till RVA
@@ -26,7 +26,7 @@
  *     - mode != "active" (shadow = hjärnan provkör bara)
  *     - temp_c == null (hjärnan har ingen ute-temp eller publicerar inte)
  *     - ingen NTP-tid (då går det inte att avgöra om ett värde är färskt)
- *     - hjärnan har skickat "offline" på erik-tune/heartbeat (LWT)
+ *     - hjärnan har skickat "offline" på mqtt-rva-heat/heartbeat (LWT)
  *     - vid uppstart, tills allt ovan är uppfyllt
  *   Vakthunden körs FÖRST i varje varv av loop(). Inget i loop() blockerar,
  *   så den körs även när WiFi eller MQTT ligger nere.
@@ -34,7 +34,7 @@
  * KALIBRERING (nytt i v2)
  *   MCP41010 har ±20 % tolerans på 10 kΩ, plus en okänd wiper-resistans.
  *   Mät upp ditt exemplar och skicka värdena hit; de sparas i flash (NVS):
- *     erik-tune/esp32/cmd  {"r_ab": 9850, "r_w": 80}
+ *     mqtt-rva-heat/esp32/cmd  {"r_ab": 9850, "r_w": 80}
  *   För att mäta: skicka {"test_code": 73}. Digipoten ställs på kod 73 MEDAN
  *   RELÄET ÄR AV (den fejkade givaren är då bortkopplad från RVA, så det är
  *   ofarligt). Mät resistansen mellan QAC_A (R1/R2:s ben mot U1) och GND.
@@ -83,11 +83,15 @@
 // ---------------------------------------------------------------------------
 // MQTT-topics
 // ---------------------------------------------------------------------------
-#define TOPIC_INJECT    "erik-tune/inject/json"   // från hjärnan, varje minut
-#define TOPIC_BRAIN_HB  "erik-tune/heartbeat"     // hjärnans "online"/"offline"
-#define TOPIC_STATUS    "erik-tune/esp32/status"  // vår status som JSON (retain)
-#define TOPIC_LWT       "erik-tune/esp32/lwt"     // vår egen online/offline
-#define TOPIC_CMD       "erik-tune/esp32/cmd"     // kalibrering och testkod
+// v0.28: prefix konfigurerbart via secrets.h (MQTT_TOPIC_PREFIX), default nytt namn
+#ifndef MQTT_TOPIC_PREFIX
+#define MQTT_TOPIC_PREFIX "mqtt-rva-heat"
+#endif
+#define TOPIC_INJECT    MQTT_TOPIC_PREFIX "/inject/json"   // från hjärnan, varje minut
+#define TOPIC_BRAIN_HB  MQTT_TOPIC_PREFIX "/heartbeat"     // hjärnans "online"/"offline"
+#define TOPIC_STATUS    MQTT_TOPIC_PREFIX "/esp32/status"  // vår status som JSON (retain)
+#define TOPIC_LWT       MQTT_TOPIC_PREFIX "/esp32/lwt"     // vår egen online/offline
+#define TOPIC_CMD       MQTT_TOPIC_PREFIX "/esp32/cmd"     // kalibrering och testkod
 
 // ---------------------------------------------------------------------------
 // Konstanter för kretsen och logiken
@@ -245,7 +249,7 @@ void publishStatus() {
 // Inkommande meddelanden
 // ===========================================================================
 
-// erik-tune/inject/json från hjärnan.
+// mqtt-rva-heat/inject/json från hjärnan.
 void onInject(const char* payload) {
   Serial.printf("[MQTT-RX] %s payload=%s\n", TOPIC_INJECT, payload);
   JsonDocument doc;
@@ -304,7 +308,7 @@ void onInject(const char* payload) {
   publishStatus();
 }
 
-// erik-tune/esp32/cmd: kalibrering och testkod.
+// mqtt-rva-heat/esp32/cmd: kalibrering och testkod.
 void onCommand(const char* payload) {
   Serial.printf("[CMD] %s\n", payload);
   JsonDocument doc;
@@ -365,7 +369,7 @@ void onMqtt(char* topic, byte* payload, unsigned int len) {
 // ETT anslutningsförsök (blockerar inte i en loop som v1 gjorde).
 bool mqttConnectOnce() {
   char clientId[40];
-  snprintf(clientId, sizeof(clientId), "erik-tune-esp32-%08lx",
+  snprintf(clientId, sizeof(clientId), "mqtt-rva-heat-esp32-%08lx",
            (unsigned long)(ESP.getEfuseMac() & 0xffffffff));   // unikt per kort
   Serial.printf("[MQTT] connecting to %s:%d ...\n", MQTT_HOST, MQTT_PORT);
   if (!mqtt.connect(clientId, MQTT_USER, MQTT_PASS, TOPIC_LWT, 1, true, "offline")) {
@@ -395,7 +399,7 @@ void setup() {
 
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n[BOOT] erik-tune ESP32-S3 injector v2 starting");
+  Serial.println("\n[BOOT] mqtt-rva-heat ESP32-S3 injector v2 starting");
   Serial.printf("[PINS] CS=%d SCK=%d MOSI=%d RELAY=%d\n",
                 PIN_CS, PIN_SCK, PIN_MOSI, PIN_RELAY);
 

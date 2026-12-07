@@ -49,7 +49,7 @@ def fresh_weather(w, now, max_age_s):
 
 
 def parse_esp32_status(payload):
-    """REN FUNKTION (v0.26): tolka erik-tune/esp32/status-JSON från
+    """REN FUNKTION (v0.26): tolka mqtt-rva-heat/esp32/status-JSON från
     ESP32-injektorn. Returnerar dict med kända fält, eller None vid
     ogiltig payload. Okända/extra fält ignoreras."""
     try:

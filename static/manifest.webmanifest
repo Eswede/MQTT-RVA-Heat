@@ -1,6 +1,6 @@
 {
-  "name": "Erik Tune",
-  "short_name": "Erik Tune",
+  "name": "MQTT RVA Heat",
+  "short_name": "MQTT RVA Heat",
   "description": "Egen värmestyrning för huset",
   "lang": "sv",
   "start_url": "/",
