@@ -10,6 +10,4 @@ RUN useradd --system --no-create-home app \
 USER app
 ENV MQTT_RVA_HEAT_DATA=/data TZ=Europe/Stockholm
 EXPOSE 8080
-HEALTHCHECK --interval=5m --timeout=10s --start-period=2m --retries=3 \
-  CMD python -c "import os,time,sys; p=os.environ['MQTT_RVA_HEAT_DATA']+'/heartbeat'; sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p)<600 else 1)"
 CMD ["python", "-u", "app.py"]

@@ -269,8 +269,7 @@ useful for a dashboard card and for an alert when a fallback fires.
 K/h): `{"5": 0.7, "0": 0.6, "-5": 0.5, "-10": 0.4, "-15": 0.35, "-20":
 0.3}`, interpolated between bands and clamped conservatively outside the
 table (colder = slower = earlier start). These are estimates: adjust in
-`data/config.json` as measured recovery data accumulates. Learning `k_upp`
-from observed recoveries is a v0.24 candidate.
+`data/config.json` as measured recovery data accumulates. `k_upp` is **learned online** from observed recoveries (v0.26, review point #7).
 
 ### Migration notes
 

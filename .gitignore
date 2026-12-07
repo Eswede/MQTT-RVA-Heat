@@ -7,7 +7,6 @@ __pycache__/
 
 # Environment / secrets
 .env
-ngenic.env
 
 # Editor / OS
 .vscode/

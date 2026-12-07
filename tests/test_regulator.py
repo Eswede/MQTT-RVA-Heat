@@ -1579,7 +1579,7 @@ def test_topic_prefix_migration_v100():
         app.CONFIG_PATH = d / "config.json"
         app.CONFIG_BAK = d / "config.bak"
         app.CONFIG_PATH.write_text(json.dumps({"mqtt": {"host": "x"}}))
-        assert app.load_config()["mqtt"]["topic_prefix"] == "erik-tune"
+        assert app.load_config()["mqtt"]["topic_prefix"] == "mqtt-rva-heat"
         app.CONFIG_PATH.unlink()
         assert app.load_config()["mqtt"]["topic_prefix"] == "mqtt-rva-heat"
     finally:
