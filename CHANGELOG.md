@@ -40,10 +40,10 @@ v0.19 (27/11 2026, efter tre dygn skarp drift i kylan):
   median (Borlänge-nätfel 26/11 kl 05: 74 -> 66,5 C, "effekt 1,3 kW" i
   loggen) pausas inlärningen: felet är nätets, inte husets.
 
-v0.20 (28/11 2026, webbgränssnitt i Ngenic Tune-stil efter Eriks skärmbildar):
+v0.20 (28/11 2026, webbgränssnitt i mörkt tema efter skärmbild):
 - MOBILFÖRST-UI: mörkt tema (#121212/#2d2d2d, guldaccent), rundade kort,
   fix bottennavigering (Hem/Styrning/Topics/Inställningar) som app-balk,
-  hero med bakgrundsbild och INNEGIVARE/UTOMHUS i stora tal (som Ngenic),
+  hero med bakgrundsbild och INNEGIVARE/UTOMHUS i stora tal,
   börvärdes-snabbknappar 22,5/23,0/23,5 + fri inmatning, större tryckytor,
   16-px-inputs (inget zoom-hopp), safe-area-täckmarginal.
 - PWA: /static/manifest.webmanifest + ikoner 192/512 (maskable),
@@ -58,7 +58,7 @@ v0.20 (28/11 2026, webbgränssnitt i Ngenic Tune-stil efter Eriks skärmbildar):
 
 v0.22 (1/12 2026, efter 12°-testet: shadow-artefakt + två falska vakter):
 - BIAS-LÄRANDE FRYSES I SHADOW (learn_in_shadow, default "off"): i shadow
-  kan ET aldrig stänga rumsfelet (Ngenic styr) - bias tickade +0,02/15 min
+  kan denna regulator aldrig stänga rumsfelet - bias tickade +0,02/15 min
   monotont när rummet låg under mål (natten 1/12: +0,12 -> +0,34, band -15
   nått +1,04 tidigare). p_bal lär vidare: balanseffekten per band är en
   husegenskap, oberoende av vem som styr.

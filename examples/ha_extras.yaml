@@ -9,7 +9,7 @@
 #      datainsamlingen en hel vinter utan att någon märker det
 #
 # Lägg in relevanta delar i configuration.yaml (eller paket-fil) och starta
-# om HA. Ngenic-bronens larm bygger du på samma mönster (dess heartbeat-topic
+# om HA. Andra system-larm bygger du på samma mönster (deras heartbeat-topic
 # står i bronens README).
 # ---------------------------------------------------------------------------
 
