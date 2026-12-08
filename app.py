@@ -432,7 +432,8 @@ def parse_value(payload: bytes, key: str = None):
 
 def discovery_cfg(unique_id, name, state_topic, uom, device_class=None):
     cfg = {
-        "name": name, "unique_id": unique_id, "state_topic": state_topic,
+        "name": name, "unique_id": unique_id, "object_id": unique_id,
+        "state_topic": state_topic,
         "unit_of_measurement": uom, "state_class": "measurement",
         "device": {"identifiers": ["mqtt-rva-heat"], "name": "MQTT RVA Heat",
                    "model": "ESP32-S3 injector", "manufacturer": "(open source)"},
@@ -495,7 +496,7 @@ def publish_discovery(client):
                        retain=True, qos=1)
     # Number-entitet: HA-slider som sätter offset (Påverkan) via MQTT
     num = {
-        "name": "Påverkan", "unique_id": "mqtt_rva_heat_offset",
+        "name": "Påverkan", "unique_id": "mqtt_rva_heat_offset", "object_id": "mqtt_rva_heat_offset",
         "state_topic": T("offset/c"),
         "command_topic": T("cmd/offset"),
         "min": -10.0, "max": 10.0, "step": 0.1, "mode": "slider",
@@ -508,7 +509,7 @@ def publish_discovery(client):
     # Number-entitet: Bör-värdet (mål-rumstemperatur), styrbar från HA
     num2 = dict(num)
     num2.update({"name": "Börvärde",
-                 "unique_id": "mqtt_rva_heat_borvarde",
+                 "unique_id": "mqtt_rva_heat_borvarde", "object_id": "mqtt_rva_heat_borvarde",
                  "device_class": "temperature",
                  "min": 10.0, "max": 30.0, "step": 0.5,
                  "state_topic": T("setpoint/c"),
