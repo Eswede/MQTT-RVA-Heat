@@ -1567,7 +1567,7 @@ def _ok_rc():
 
 
 def test_topic_prefix_migration_v100():
-    # v1.0: befintlig config utan topic_prefix ska behålla "erik-tune"
+    # v1.0: topic_prefix default ar alltid mqtt-rva-heat
     # (annars byts topics tyst vid uppgradering); ny installation får default.
     import shutil
     d = Path(tempfile.mkdtemp(prefix="mig-"))
