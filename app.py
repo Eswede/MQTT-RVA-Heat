@@ -435,7 +435,7 @@ def discovery_cfg(unique_id, name, state_topic, uom, device_class=None):
         "name": name, "unique_id": unique_id, "state_topic": state_topic,
         "unit_of_measurement": uom, "state_class": "measurement",
         "device": {"identifiers": ["mqtt-rva-heat"], "name": "MQTT RVA Heat",
-                   "model": "Egen Tune-kopia", "manufacturer": "Erik Olsson"},
+                   "model": "ESP32-S3 injector", "manufacturer": "(open source)"},
     }
     if device_class:
         cfg["device_class"] = device_class
@@ -448,37 +448,37 @@ def publish_discovery(client):
     ph = max(1, int(CONFIG["injector"].get("pre_hours", 6)))
     pre = "homeassistant/sensor"
     items = [
-        ("mqtt_rva_heat_inject_temp_c", "MQTT RVA Heat Injected Outdoor",
+        ("mqtt_rva_heat_inject_temp_c", "Injected Outdoor",
          T("inject/temp_c"), "°C", "temperature"),
-        ("mqtt_rva_heat_influence_c", "MQTT RVA Heat Influence",
+        ("mqtt_rva_heat_influence_c", "Influence",
          T("influence/c"), "°C", "temperature"),
-        ("mqtt_rva_heat_koldfaktor_c", "MQTT RVA Heat Köldfaktor",
+        ("mqtt_rva_heat_koldfaktor_c", "Köldfaktor",
          T("koldfaktor/c"), "°C", "temperature"),
-        ("mqtt_rva_heat_solar_wm2", "MQTT RVA Heat Solinstrålning",
+        ("mqtt_rva_heat_solar_wm2", "Solinstrålning",
          T("solar/wm2"), "W/m²", "irradiance"),
         ("mqtt_rva_heat_forecast_solar_wm2",
-         f"MQTT RVA Heat Solinstrålningprognos ({ph} h)",
+         f"Solinstrålningprognos ({ph} h)",
          T("forecast/solar_wm2"), "W/m²", "irradiance"),
         ("mqtt_rva_heat_forecast_temp_c",
-         f"MQTT RVA Heat Prognostemp ({ph} h)",
+         f"Prognostemp ({ph} h)",
          T("forecast/temp_c"), "°C", "temperature"),
         ("mqtt_rva_heat_forecast_drop_c",
-         f"MQTT RVA Heat Prognosändring ({ph} h)",
+         f"Prognosändring ({ph} h)",
          T("forecast/drop_c"), "°C", None),
         ("mqtt_rva_heat_forecast_koldfaktor_c",
-         f"MQTT RVA Heat Köldfaktorprognos ({ph} h)",
+         f"Köldfaktorprognos ({ph} h)",
          T("forecast/koldfaktor_c"), "°C", "temperature"),
-        ("mqtt_rva_heat_mode", "MQTT RVA Heat Mode",
+        ("mqtt_rva_heat_mode", "Mode",
          T("mode"), None, None),
-        ("mqtt_rva_heat_ute_temp_c", "MQTT RVA Heat Utetemperatur",
+        ("mqtt_rva_heat_ute_temp_c", "Utetemperatur",
          T("ute/temp_c"), "°C", "temperature"),
-        ("mqtt_rva_heat_room_temp_c", "MQTT RVA Heat Rumstemperatur",
+        ("mqtt_rva_heat_room_temp_c", "Rumstemperatur",
          T("room/temp_c"), "°C", "temperature"),
-        ("mqtt_rva_heat_room_ar_c", "MQTT RVA Heat Rumstemp filtrerad",
+        ("mqtt_rva_heat_room_ar_c", "Rumstemp filtrerad",
          T("room/ar_c"), "°C", "temperature"),
-        ("mqtt_rva_heat_room_bor_c", "MQTT RVA Heat Börvärde",
+        ("mqtt_rva_heat_room_bor_c", "Börvärde",
          T("room/bor_c"), "°C", "temperature"),
-        ("mqtt_rva_heat_next_target_c", "MQTT RVA Heat Nästa mål",
+        ("mqtt_rva_heat_next_target_c", "Nästa mål",
          T("next_target/json"), "°C", None),
     ]
     for uid, name, topic, uom, dc in items:
@@ -495,19 +495,19 @@ def publish_discovery(client):
                        retain=True, qos=1)
     # Number-entitet: HA-slider som sätter offset (Påverkan) via MQTT
     num = {
-        "name": "MQTT RVA Heat Påverkan", "unique_id": "mqtt_rva_heat_offset",
+        "name": "Påverkan", "unique_id": "mqtt_rva_heat_offset",
         "state_topic": T("offset/c"),
         "command_topic": T("cmd/offset"),
         "min": -10.0, "max": 10.0, "step": 0.1, "mode": "slider",
         "unit_of_measurement": "°C",
         "device": {"identifiers": ["mqtt-rva-heat"], "name": "MQTT RVA Heat",
-                   "model": "Egen Tune-kopia", "manufacturer": "Erik Olsson"},
+                   "model": "ESP32-S3 injector", "manufacturer": "(open source)"},
     }
     client.publish("homeassistant/number/mqtt_rva_heat_offset/config",
                    json.dumps(num), retain=True, qos=1)
     # Number-entitet: Bör-värdet (mål-rumstemperatur), styrbar från HA
     num2 = dict(num)
-    num2.update({"name": "MQTT RVA Heat Börvärde",
+    num2.update({"name": "Börvärde",
                  "unique_id": "mqtt_rva_heat_borvarde",
                  "device_class": "temperature",
                  "min": 10.0, "max": 30.0, "step": 0.5,
@@ -1119,7 +1119,7 @@ def control_loop():
             if indoor is not None:
                 client.publish(T("room/temp_c"), indoor[1],
                                retain=True, qos=1)
-            # v0.23: schemat ut på MQTT (discovery-sensor "MQTT RVA Heat Nästa
+            # v0.23: schemat ut på MQTT (discovery-sensor "Nästa
             # mål"); tomt retained-meddelande töcker sensorn vid inget schema.
             if a.get("next_target"):
                 ntp = dict(a["next_target"])
@@ -2143,7 +2143,7 @@ def healthz():
 # --------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    log("MQTT RVA Heat startar: webb på port "
+    log("startar: webb på port "
         f"{WEB_PORT}, data i {DATA}, mqtt {CONFIG['mqtt']['host'] or 'ej satt'}"
         f" | mode {CONFIG['injector']['mode']}, reglering "
         f"{CONFIG['auto'].get('enabled', 'off')}")
