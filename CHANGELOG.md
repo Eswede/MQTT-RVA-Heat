@@ -211,18 +211,11 @@ v0.25 (efter kodgranskning, punkt 1):
 - `.jpg` vitlistad i `_STATIC_TYPES` (image/jpeg). Utan den gav
   `/static/bg-winter.jpg` 404 och CSS:en hade pekat pa en fil som aldrig
   kom fram.
-- BUGG: CSS:en HTML-escapades. `<style>` ar ett raw-text-element, sa
-  `autoescape=True` gjorde `css=CSS` till `url(&#34;/static/bg-winter.jpg&#34;)`
-  och `content:&#34;&#34;`. Bada ar ogiltig CSS: webblasaren KASTAR hela
-  `background-image`-regeln och genererar aldrig pseudo-elementet, utan att
-  logga nagot. Fix: `css=Markup(CSS)` (modulkonstant utan anvandarinput).
-  Samma escape gjorde `"Segoe UI"` till `&#34;Segoe UI&#34;` i font-family -
-  tyst sedan v0.20, bara fallback till system-ui. Tva nya tester jamfor
-  numera den RENDERADE style-blocket: inga `&#`-entiteter far finnas, och
-  `url("/static/bg-winter.jpg")` + `content:""` maste sta ordagrant.
 - Test: `test_webapp_winter_background_v122` (bakgrund, inte `<img>`,
   inget `background-attachment`), `test_static_winter_background_v122`
   (route 200 + image/jpeg) och en utokad statisk-filer-kontroll.
+- OBS: bakgrunden syntes inte i den haer versionen - CSS:en escapades av
+  Jinja. Se v1.2.3.
 - README omgjord för att fungera på mobil: ingen tabell (GitHub scrollar
   tabeller i sidled på telefon), kortare rubriker, arkitekturdiagrammet ritat
   smalt nog att rymmas utan horisontell scroll.
@@ -235,3 +228,22 @@ v0.25 (efter kodgranskning, punkt 1):
   för en 14-radig tabell med långa länktexter.
 - `regulator.py` orörd. I `app.py` bara CSS-blockets body-regel och en
   vitlistad filändelse — ingen route, ingen logik, ingen reglering.
+
+## v1.2.3 (2026-12-11)
+- BUGGFIX: CSS:en HTML-escapades, sa bakgrundsbilden fran v1.2.2 syntes
+  aldrig. `<style>` ar ett raw-text-element i HTML - entiteter avkodas inte
+  inuti det. Med `autoescape=True` blev `css=CSS` till
+  `url(&#34;/static/bg-winter.jpg&#34;)` och `content:&#34;&#34;`, alltsa ogiltig
+  CSS: webblasaren KASTADE hela `background-image`-deklarationen och
+  genererade aldrig `::before`-elementet. Ingen 404, inget konsolfel, inget i
+  loggen - bara tomt. Filen, vitlistningen och bilden var ratta hela tiden.
+  Fix: `css=Markup(CSS)` (CSS:en ar en modulkonstant utan anvandarinput).
+- Samma escape har funnits sedan v0.20 och gjorde `"Segoe UI"` till
+  `&#34;Segoe UI&#34;` i `font-family` - tyst, den foll bara tillbaka pa
+  `system-ui`. Forst nar en quote blev livsviktig syntes den.
+- Test: tva nya tester jamfor den RENDERADE style-blocket i stallet for att
+  leta efter sokvagen nagonstans i dokumentet. Inga `&#`-entiteter far
+  finnas, och `url("/static/bg-winter.jpg")`, `content:""` samt
+  `"Segoe UI"` maste sta ordagrant. Det gamla testet var gront medan
+  CSS:en var oanvandbar.
+- `regulator.py` orord. I `app.py` fem rader kod (ett `Markup()`-omslag).
