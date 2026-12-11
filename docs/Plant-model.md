@@ -52,27 +52,39 @@ Inject  →  TAakt  →  TAged  →  TAgem  →  heating curve  →  TVw  →  v
 | **S1** curve slope | setting 2,5…40,0; the value is **slope × 10** (`13` = 1,30; family standard `12,5` = 1,24) | 3.15, p 42 |
 | Curve shape | `TVw = 20 + (S1/10) · (20 − TAgem)`; diagram: curve `12,5` reads ~50 °C at 0 °C and ~70 °C at −20 °C | 3.15 diagram |
 | **TAged** damped outdoor | simulated room temperature of a fictitious building, recomputed **every 10 minutes** from TAakt, not adjustable | 6.3, p 96 |
-| **TAgem** mixed outdoor | `½ TAakt + ½ TAged` (heavy building, row 70 = 0) or `¾ TAakt + ¼ TAged` (light, row 70 = 1) | 6.4, p 97 |
+| **TAgem** mixed outdoor | `½ TAakt + ½ TAged` (heavy, row 70 = 0) or **`¾ TAakt + ¼ TAged`** (light, row 70 = 1) — **this unit is set to 1** | 6.4, p 97 |
 | **TVmin / TVmax** | clamp of the supply setpoint: row 68 (default 8 °C), row 69 (default **80 °C**) | 4.17/4.18, p 57–58 |
 | Parallel shift | row 64, −4,5…+4,5 K, shifts every room setpoint by the entered value | 4.14, p 54 |
 | Adaption | row 71, default 1 = active — **but requires a room sensor to be connected** | 4.20, p 60 |
 
-Two consequences that change the design:
+### Configured values, read off this unit
 
-**The lever is wide, not narrow.** With curve 13 and TVmax 80 °C, the supply
-setpoint runs from 20 °C (Inject = +20) to 80 °C (Inject ≈ −26), capped there.
-Inject is not limited to a ±2 Kﬂ window — that idea came from a window where
-Ngenic's own output was clamped.
+| Row | Value | Meaning |
+|---|---|---|
+| 64 | **0,0 K** | no parallel shift |
+| 69 | **80 °C** | TVmax at factory value |
+| 70 | **1** | light construction → `TAgem = ¾ TAakt + ¼ TAged` |
+| 71 | **0** | adaption inactive (and no room sensor is wired, so it could not run) |
 
-**A step in Inject does not step TVw.** TAgem is half TAakt, so only half the
-step lands immediately; the rest arrives as TAged catches up over hours. The
-documented damping (10-minute recomputation, ½/½ blend) is the τ ≈ 3–4 h that
-was previously fitted from primary data. Any regulator that assumes a fast
-actuator will overshoot.
+With curve 13 (`TVw = 20 + 1,30·(20 − TAgem)`) clamped between TVmin 8 and TVmax
+80 °C, the actuator map is:
 
-The adaption row is the one remaining unknown, and it is benign: it needs a room
-sensor wired to the controller, and no such unit is installed. Unless something
-is plugged into the room-sensor terminal, there is no hidden second controller.
+| TAgem | +20 | +10 | 0 | −10 | −20 | −26 |
+|---|---|---|---|---|---|---|
+| TVw | 20 | 33 | 46 | 59 | 72 | 80 (cap) |
+
+**The lever is wide.** Inject runs from +20 (heating off) down to about −26 °C,
+where TVmax takes over. That is the real authority window — not the ±2 K idea,
+which came from a window where Ngenic's own output was clamped.
+
+**A step in Inject lands 75 % at once.** With row 70 = 1 the blend is ¾/¼, so
+three quarters of a step reach the curve within the next 10-minute computation
+and the last quarter arrives as TAged catches up over hours. The actuator is
+fast but not instantaneous, and the tail is what a naive loop gets wrong.
+
+**Nothing self-corrects.** Adaption is off and there is no room sensor, so no
+hidden controller exists and no automatic correction will ever remove a standing
+error. What is set is what you get.
 
 ## 3. What the primary side does tell us
 
@@ -141,8 +153,16 @@ steep**. The standing error in the heating season is **≈ +1,3 K**, flat.
 
 That is the diagnosis the manual is written for. Its own example (4.14): a
 normal value of 20 °C that consistently gives 22 °C should have the curve
-shifted down by 2 K. Here the equivalent is **row 64 ≈ −1,3 K** (or the normal
-value knob), not a change of curve slope.
+shifted down by 2 K.
+
+Note that **row 64 is 0,0 K** on this unit, so the offset is not a shift that
+somebody entered — it means the curve delivers slightly more heat than this
+house needs at every outdoor temperature. The correct remedy is still a
+parallel one, because 4.14 says every setpoint adjustment *is* a parallel
+shift: lower the normal value (room temperature) by ≈ 1,3 K, which moves the
+whole curve down. Changing the slope instead would fix the cold end and make
+the mild end worse — and with adaption off (row 71 = 0) and no room sensor,
+nothing will ever correct it by itself.
 
 Worth roughly **1,3 K × 5,0 kWh/day × ~200 heating days ≈ 1 300 kWh ≈ 1 700
 kr/year** at 1,30 kr/kWh — an order of magnitude less than a naive
@@ -150,29 +170,27 @@ kr/year** at 1,30 kr/kWh — an order of magnitude less than a naive
 is internal and solar gain, which the controller never caused and cannot
 remove.
 
-## 5. The 0,47 from the data is the ½ from the manual
+## 5. A number the data cannot answer
 
-Measured inside the Ngenic window, the two drivers of the supply separated as
+Measured inside the Ngenic window, the two drivers of the *primary* supply
+separated as
 
 ```
 T1 = 65,3 − 1,84 · outdoor − 0,86 · influence      R² 0,69
 ```
 
-influence acting at **0,47** of an equal change in real outdoor temperature.
-That looked like an unexplained hardware scaling. It is not: `TAgem = ½ TAakt +
-½ TAged` means a fast-moving Inject offset only reaches **half** the curve
-immediately, while a slow outdoor change is fully reflected (TAged has caught
-up long ago). 0,47 measured ≈ ½ documented.
+i.e. influence appearing to act at 0,47 of an equal outdoor change. It is
+tempting to read that as the ½ blend from 6.4 — but row 70 is set to **1**, so
+the blend is ¾/¼ and the immediate fraction should be 0,75, not 0,47.
 
-So the blend is confirmed from data, and the consequence for MRH is concrete:
+So the 0,47 is not the blend. It is the influence → valve → primary flow path,
+seen through T1, which is the network's temperature and does not encode the
+controller's setpoint at all. The number is not evidence of anything, and the
+fraction that matters (0,75 immediate, 1,0 settled) comes from the manual.
 
-| Inject change | Immediate effect on TAgem | After the lag has settled |
-|---|---|---|
-| step of ΔT | ½·ΔT | ΔT |
-| sustained offset | — | ΔT |
-
-A regulator that assumes Inject acts fully and instantly will overshoot on
-every step, and will under-correct if it only ever looks at short intervals.
+What can be said: the documented blend is **¾ TAakt + ¼ TAged**, one quarter of
+every Inject step is delayed by the damped-temperature dynamic, and that quarter
+is what a naive loop will mis-handle.
 
 ## 6. Retracted conclusions, and why
 
@@ -189,9 +207,11 @@ Recorded so the same trap is not walked into again.
    controller's output is clamped, the plant looks saturated; that was the
    controller, not the plant.
 4. *"The supply follows Inject with zero lag."* Measured against T1, which does
-   not follow anything. The controller's own 10-minute/`½`-blend damping
+   not follow anything. The controller's own 10-minute `¾`/`¼` blend
    (section 2) is the real dynamic.
-5. *"The house runs 2,9 K too warm, worth 7 000 kr/year."* The warm-season part
+5. *"The measured 0,47 confirms the ½ blend."* Row 70 is 1, so the blend is
+   ¾/¼. The 0,47 was another artefact of reading T1.
+6. *"The house runs 2,9 K too warm, worth 7 000 kr/year."* The warm-season part
    of that overshoot is internal and solar gain. The heating-season standing
    error is **+1,3 K**, worth ~1 700 kr/year (section 4).
 
