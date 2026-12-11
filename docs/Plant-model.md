@@ -64,121 +64,137 @@ decay after that. There is no slow actuator to model:
 `return < 50 °C` subset.) Consequence for the harness: the actuator is
 **quasi-static**. Put the dynamics in the envelope, not in the substation.
 
-## 2. The curve has three regimes, not one slope
+## 2. The curve
 
-Primary supply binned by `Inject` (= outdoor + influence). This is the shape a
-model must reproduce:
+The controller forms its supply setpoint from the outdoor temperature through a
+heating curve. Everything downstream depends on getting that curve right, so it
+is fitted on the **year before Ngenic existed** (2026-01-01 → 2026-11-22),
+where nothing was injecting anything and the controller ran bare.
 
-| Inject | n | Supply | Return | Regime |
-|---|---|---|---|---|
-| −14 … −2 °C | 790 | **~71 °C** (flat) | 45–49 °C | **Plateau** — supply stops rising however cold it is faked |
-| −2 … +18 °C | 1063 | 67.5 → 57.7 °C | 42 → 30 °C | **Slope** — this is where authority lives |
-| +18 … +22 °C | 50 | **34.5 °C** | 28.7 °C | **Cliff** — the controller drops to its minimum |
+### The curve is linear, and it matches curve `13` exactly
 
-The cliff sits at +18…+20 °C, which independently confirms the hardcoded
-`QAC31_HW_MAX_C = 20.0` in `regulator.py`: above roughly +20 °C faked outdoor
-temperature the substation behaves as if it is summer and stops heating. The
-constant was set from a datasheet; it is now also measured.
-
-### The curve is bent, and the bend is the whole story
-
-The manual's diagram has two properties worth more than any fitted number: the
-curves are **not straight** (Siemens' own documentation says „reglerkurvan är lätt
-böjd”, which is why equivalent straight lines are published alongside), and
-they flatten towards cold outdoor temperatures.
-
-Two independent anchors:
-
-| Anchor | Source | Value |
-|---|---|---|
-| Curve `12,5` at outdoor −30 °C | the controller's manual | supply **≈ 70 °C** |
-| Curve `13` at faked outdoor ≈ 0 °C | measured here | supply **≈ 66 °C** |
-
-Thirty kelvin of outdoor temperature moves the supply setpoint by only ~4 K.
-That is not a clamp and not an artefact: **below roughly −2 °C the curve has
-almost no slope left**, and the plateau in the table above is the curve itself,
-not a maximum limitation. (The maximum *is* visible in the data, but it sits
-higher: supply never exceeded **80,8 °C** in 23 days, p98 at deep cold 79,3 —
-consistent with the factory supply setpoint limitation of 80 °C, not with 71.)
-
-Between ≈ 0 and +14 °C the curve is steep. The consequence for control is
-brutal and it is the single most important design constraint in this document:
+A full year of data (2026-01-01 → 2026-11-22, i.e. **before** Ngenic was
+installed, so nothing was injecting anything) gives the bare controller curve:
 
 ```
-useful authority of Inject  ≈  −2 … +18 °C
-fake it colder than −2  →  the supply setpoint barely moves
+T1 = 68,27 − 1,289 · outdoor        R² 0,778,  n = 5871
 ```
 
-MRH must never plan on buying heat by injecting deep negative temperatures.
-Below the knee the only remaining lever is **time** — sitting at the top of the
-curve long enough — which is precisely what Ngenic's ramp fails to do.
+Slope **1,29 K/K** against a programmed `b = 13`, i.e. 1,30. Two independent
+sources, same number, no fitting freedom left. The manual's remark that the
+curve is "lätt böjd" describes the *published diagram*, where every curve is
+clipped at the supply setpoint limitation — not a bend in the control law.
 
-## 3. The lever dies exactly when the house needs it
+| Outdoor | −16 | −12 | −8 | −4 | 0 | +4 | +8 | +12 | +16 |
+|---|---|---|---|---|---|---|---|---|---|
+| Supply, median | 84,7 | 82,6 | 79,9 | 68,9 | 63,8 | 60,0 | 54,8 | 49,6 | 48,2 |
 
-Splitting by primary return reveals a hard saturation. With return **≥ 50 °C**:
+The measured ceiling is **≈ 92 °C** (max 92,95; p95 90,2 at −16), not 80 —
+so the supply setpoint limitation on this unit is not at factory value.
+
+> **Correction.** An earlier version of this page claimed the curve flattens
+> below −2 °C and that Inject therefore has no authority there. That was an
+> artefact of the Ngenic window: Ngenic was injecting *cooling*, holding the
+> supply near 66–71 °C while the bare curve asked for 80+. The lever works on
+> the cold side. See section 3b.
+
+### The summer cut-off confirms `QAC31_HW_MAX_C`
+
+Binned by injected outdoor temperature inside the Ngenic window, the supply
+falls off a cliff between +18 and +22 °C (57,7 → 34,5 °C). That independently
+confirms the hardcoded `QAC31_HW_MAX_C = 20.0` in `regulator.py`: above roughly
++20 °C of faked outdoor temperature the substation behaves as if it is summer
+and stops heating. The constant was set from a datasheet; it is now measured.
+
+## 3. The inject path is not one kelvin per kelvin
+
+Measuring the Ngenic window (which has a known `influence` alongside the
+supply) and separating the two drivers:
 
 ```
-T1 = 72.0 − 0.26·outdoor + 0.23·influence      ← influence has no authority
-P  =  9.29 + 0.64·outdoor + 0.49·influence     ← P pinned by the limit, not by Inject
+T1 = 65,3 − 1,84 · outdoor − 0,86 · influence      R² 0,69
 ```
 
-Compare with the same fit below 50 °C:
+If Ngenic's influence were applied as a pure offset on the outdoor sensor —
+which is what the hardware does — the two coefficients would be equal. They are
+not: influence acts at **about half** the strength of an equal change in real
+outdoor temperature (ratio 0,47).
 
-```
-T1 = 66.0 − 1.48·outdoor − 0.70·influence
-P  =  3.74 − 0.277·outdoor − 0.123·influence
-```
+Two candidate explanations, and the harness does not care which is right:
 
-So: **below 50 °C return, Inject moves the supply; above it, Inject moves
-nothing.** The house is already at 9.3 kW and the supply is pinned near 72 °C.
-This is the same phenomenon as the owner's radiator theory — at constant supply
-temperature, delivered power falls as the return rises — but expressed as
-*controllability*: the injection lever is weakest in the load case that needs
-it most.
+- Ngenic's injector scales its offset somewhere in its own hardware, or
+- `influence` in Home Assistant is not exactly the offset that reaches the
+  controller.
 
-Whether the pin comes from the RVA's own return-temperature limit (standard on
-district-heating substations) or from the radiators being unable to dump more
-power cannot be separated on primary data alone. The signature favours the
-radiators: in the 75–78 °C tests the power fell 6.98 → 5.06 kW as return rose
-39.6 → 52.7 °C **with flow constant**, i.e. ΔT collapsed rather than flow being
-throttled.
+**What matters for MRH:** our own injector maps temperature to resistance with
+the QAC31 table, so *our* Inject should be 1:1. That makes MRH's lever roughly
+**twice as strong per kelvin** as Ngenic's `influence`. Never copy a Ngenic
+influence value into an MRH Inject value.
+
+## 3b. Two "saturations" that were Ngenic's own clamps
+
+Earlier drafts of this page reported that the supply was pinned near 72 °C and
+power at 9,3 kW whenever the primary return passed 50 °C, and that Inject had no
+authority there. That was wrong, and the reason is worth recording: Ngenic's
+`influence` sat at its own **+24 / −13 °C limits 44 % of the time**. When a
+controller's output is clamped, the *plant* looks saturated. On the bare curve
+the supply reaches **92 °C** and the return of 54–55 °C is simply what a cold
+house produces — not a ceiling the actuator cannot cross.
+
+The lesson for the harness: never identify a plant limit from a window where a
+controller was in saturation. Use the pre-Ngenic year.
 
 ## 4. Marginal power per Kelvin of Inject
 
-`P = −7.36 + 0.203·T1 − 0.058·return` (kW per K, return < 50 °C, n = 2149),
-combined with the supply fit, gives the number the harness needs:
+The meter's own fields are consistent, so power is taken from physics rather
+than from a regression: measured power / (`flow · ΔT · 1,163`) has a median
+ratio of **0,995** and correlation 0,94.
 
-| Outdoor band | n | Flow | **dP/dInject** |
-|---|---|---|---|
-| −15 … −8 °C | 204 | 170 l/h | **−0.100 kW/K** |
-| −8 … −4 °C | 313 | 132 l/h | −0.131 kW/K |
-| −4 … 0 °C | 988 | 122 l/h | −0.112 kW/K |
-| 0 … +5 °C | 442 | 108 l/h | −0.089 kW/K |
+```
+P = 1,163 · flow · (T1 − T2) / 1000        [kW, flow in l/h]
+```
 
-**1 K of faked outdoor temperature buys 0.09–0.13 kW** in normal operation, and
-0 kW in the saturated regime.
+At the observed flow of 108–170 l/h that gives **dP/dT1 = 0,13–0,15 kW/K**
+(fitted independently: 0,130). Multiply by the curve slope:
 
-An earlier working figure of 0.35–0.45 kW/K was measured on the steep part of
-the curve during large excursions in cold weather; it overstates the gain by
-3–4× at the operating point the regulator actually lives in.
+| Lever | dT1 per K | dP per K |
+|---|---|---|
+| A clean 1:1 Inject (what MRH will have) | 1,29 K | **≈ 0,17 kW/K** |
+| Ngenic's `influence` (half strength) | 0,65 K | ≈ 0,08 kW/K |
 
-Also worth keeping: primary flow runs at **108–170 l/h**, not the 200–340 l/h
-seen during deep cold. Low flow, high ΔT — which is why the return ceiling
-bites.
+So one kelvin of MRH Inject is worth about 0,17 kW — roughly 0,2 kWh per hour of
+injection. Modest, but it is the only lever there is, and it is enough: a 10 K
+injection moves the supply by 13 K, which is the difference between the house
+holding 23 °C and falling to 20 °C at −8 °C outdoors.
 
-## 5. The envelope
+## 5. The envelope and the money
 
 ```
 C · dT_room/dt = P − UA · (T_room − outdoor)
 ```
 
-- `UA ≈ 0.152 kW/K` (measured on 23 days; ~1.1 W/m²K for 140 m²). Escape rate
-  at −5 °C outdoors: 0.23 K/h.
-- `C` is **not yet fitted**. The ~48 h time constant quoted in the tuning UI
-  implies `C ≈ UA · τ ≈ 26 MJ/K`, to be used as a starting guess only.
-- Acceptance criterion: the model must reproduce `T_room` within **±0.3 K** over
-  the whole window with `P` as the only input. If it cannot, the harness must
-  not be used to judge a control idea.
+- `UA ≈ 0,16 kW/K`, measured directly as the slope of power against outdoor
+  temperature over the pre-Ngenic year (`P = 3,34 − 0,162·outdoor`, n = 6377).
+  That is ~1,2 W/m²K for 140 m² and it agrees with the earlier 0,152 kW/K.
+- `C` is still not fitted. The ~48 h time constant in the tuning UI implies
+  `C ≈ UA · τ ≈ 28 MJ/K` as a starting guess only.
+- Acceptance criterion: reproduce `T_room` within **± 0,3 K** over the window with
+  `P` as the only input. If it cannot, the harness must not judge a control idea.
+
+### What the year says about consumption
+
+| | Value |
+|---|---|
+| Metered energy 2026-01-01 → 2026-12-11 | **17 709 kWh** |
+| Daily model, 301 days with data | `kWh/day = −28,4 + 5,00 · (T_room − outdoor)`, R² 0,908 |
+| Cost at 1,30 kr/kWh | 1 K room ≈ 5,0 kWh/day ≈ 6,50 kr/day ≈ **2 400 kr/year** |
+| Indoor temperature actually measured | **22,86 °C** (house mean; hall 1,1 K colder) |
+| Curve `b = 13` is dimensioned for | **20 °C** room |
+
+The house runs **2,9 K above** what its own curve is designed for, and that
+overshoot is worth roughly **7 000 kr/year** at 1,30 kr/kWh. That, not the
+injection cleverness, is where the money is: the curve is simply set too high
+for this building. Ngenic never touched it — it could only inject against it.
 
 ## 6. RVA settings
 
