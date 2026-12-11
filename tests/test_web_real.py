@@ -101,3 +101,19 @@ def test_winter_background_is_background_not_header(client):
             assert ("<img src=" + v) not in html, (p, v)
         assert "/static/bg-winter.jpg" in html, p
     assert "body::before" in client.get("/").text
+
+
+def test_css_has_no_html_entities(client):
+    """v1.2.2: <style> är raw text — escapad CSS är tyst trasig CSS.
+
+    autoescape gjorde `url("/static/bg-winter.jpg")` till
+    `url(&#34;/static/bg-winter.jpg&#34;)` och `content:""` till `content:&#34;&#34;`.
+    Webbläsaren kastade då både bakgrundsregeln och pseudo-elementet, och
+    bilden syntes aldrig. Ingen logg, ingen 404 — bara tomt.
+    """
+    html = client.get("/").text
+    style = html[html.find("<style>"):html.find("</style>")]
+    assert "&#" not in style
+    assert 'url("/static/bg-winter.jpg")' in style
+    assert 'content:""' in style
+    assert '"Segoe UI"' in style

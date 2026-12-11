@@ -211,6 +211,15 @@ v0.25 (efter kodgranskning, punkt 1):
 - `.jpg` vitlistad i `_STATIC_TYPES` (image/jpeg). Utan den gav
   `/static/bg-winter.jpg` 404 och CSS:en hade pekat pa en fil som aldrig
   kom fram.
+- BUGG: CSS:en HTML-escapades. `<style>` ar ett raw-text-element, sa
+  `autoescape=True` gjorde `css=CSS` till `url(&#34;/static/bg-winter.jpg&#34;)`
+  och `content:&#34;&#34;`. Bada ar ogiltig CSS: webblasaren KASTAR hela
+  `background-image`-regeln och genererar aldrig pseudo-elementet, utan att
+  logga nagot. Fix: `css=Markup(CSS)` (modulkonstant utan anvandarinput).
+  Samma escape gjorde `"Segoe UI"` till `&#34;Segoe UI&#34;` i font-family -
+  tyst sedan v0.20, bara fallback till system-ui. Tva nya tester jamfor
+  numera den RENDERADE style-blocket: inga `&#`-entiteter far finnas, och
+  `url("/static/bg-winter.jpg")` + `content:""` maste sta ordagrant.
 - Test: `test_webapp_winter_background_v122` (bakgrund, inte `<img>`,
   inget `background-attachment`), `test_static_winter_background_v122`
   (route 200 + image/jpeg) och en utokad statisk-filer-kontroll.
