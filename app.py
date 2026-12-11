@@ -1512,6 +1512,31 @@ table.roles td{display:block;border:0;padding:0 0 7px;white-space:normal}
 table.roles td:last-child{padding-bottom:0}
 table.roles input{width:100%}
 table.wrap td,table.wrap th{white-space:normal;overflow-wrap:anywhere}
+/* v1.2.4: topic-listan har fyra kolumner varav en ar ett formulär
+   (select + knapp). Pa en telefon blev den bredare an skarmen och man maste
+   dra sidledes for att komma at "Anvand". Stapla raderna: topic, varde,
+   tid, sedan formularad raden - ingen horisontell scroll. Fran 820 px ar
+   det ater en riktig tabell. */
+table.topics{display:block;overflow:visible}
+table.topics tr{display:block;padding:12px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+table.topics tr:first-child{display:none}
+table.topics td{display:block;border:0;padding:2px 0;white-space:normal;overflow-wrap:anywhere}
+table.topics td:first-child{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+font-size:.86em;line-height:1.35;color:var(--ink)}
+table.topics td:nth-child(2),table.topics td:nth-child(3){font-size:.84em}
+table.topics td:last-child{padding-top:9px}
+table.topics td:last-child form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+table.topics td:last-child select{flex:1 1 52%;width:auto;min-width:0}
+table.topics td:last-child button{margin-top:0;flex:0 0 auto;font-size:.92em;padding:10px 16px}
+@media(min-width:820px){
+ table.topics{display:table;overflow:visible}
+ table.topics tr{display:table-row;padding:0}
+ table.topics tr:first-child{display:table-row}
+ table.topics td,table.topics th{display:table-cell;padding:9px 10px;
+  border-bottom:1px solid rgba(255,255,255,.08);white-space:nowrap}
+ table.topics td:last-child form{display:inline;flex-wrap:nowrap}
+ table.topics td:last-child select{width:100%}
+}
 nav.bottom{position:fixed;left:0;right:0;bottom:0;z-index:20;
 background:rgba(15,16,19,.72);border-top:1px solid rgba(255,255,255,.09);
 -webkit-backdrop-filter:blur(20px) saturate(140%);
@@ -2031,7 +2056,7 @@ Retained-meddelanden syns direkt efter anslutning.
 JSON-topics (t.ex. wmbus-mätare) listas per nyckel: raden
 <code>fjv/kamstrup/values ◆ temp1</code> kopplar rollen till
 <code>fjv/kamstrup/values|temp1</code>.</p>
-<table><tr><th>Topic</th><th>Senaste värde</th><th>Senast</th>
+<table class="topics"><tr><th>Topic</th><th>Senaste värde</th><th>Senast</th>
 <th>Koppla till roll</th></tr>
 {% for r in rows %}
 <tr><td>{{r.topic}}</td><td class="muted">{{r.payload}}</td>

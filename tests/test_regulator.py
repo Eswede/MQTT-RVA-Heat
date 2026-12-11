@@ -1981,3 +1981,25 @@ def test_setup_roles_is_a_form_not_a_scrolling_table_v124():
     # pa telefon far ingenting tvingas till nowrap
     assert ("@media(max-width:600px){" in raw and
             "td,th{white-space:normal;overflow-wrap:anywhere}" in raw)
+
+
+def test_topics_list_does_not_need_sideways_scroll_v124():
+    """v1.2.4: topic-listan hade fyra kolumner varav en ar ett formulär
+    (select + knapp). Med white-space:nowrap blev den bredare an skarmen, och
+    man maste dra sidledes for att komma at "Anvand". Nu staplas raderna pa
+    telefon och ar en riktig tabell fran 820 px."""
+    import re
+    assert 'table class="topics"' in app.TOPICS_T
+    html = app.topics(q="")
+    html = getattr(html, "content", None) or html.body
+    if isinstance(html, bytes):
+        html = html.decode()
+    assert 'table class="topics"' in html
+    raw = re.sub(r"/\*.*?\*/", "", app.CSS, flags=re.S)
+    assert "table.topics{display:block;overflow:visible}" in raw
+    assert "table.topics tr:first-child{display:none}" in raw
+    assert ("table.topics td{display:block;border:0;padding:2px 0;"
+            "white-space:normal;overflow-wrap:anywhere}") in raw
+    assert "table.topics td:last-child form{display:flex" in raw
+    # desktop: tillbaka till tabell
+    assert "table.topics{display:table;overflow:visible}" in raw

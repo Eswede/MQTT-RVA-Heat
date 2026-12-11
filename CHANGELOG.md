@@ -273,4 +273,9 @@ v0.25 (efter kodgranskning, punkt 1):
   den nya bakgrunden (#0f1013) i stallet for #121212.
 - Test: `test_glass_fields_and_typography_v124` och
   `test_setup_roles_is_a_form_not_a_scrolling_table_v124`.
+- BUGGFIX 2: aven TOPIC-LISTAN kravde sidledsscroll. Fyra kolumner varav en
+  ar ett formulär (select + knapp) - med `nowrap` blev raden bredare an
+  skarmen och "Anvand" ham utanfor. Nu `table.topics`: staplade rader
+  (topic i monospace, varde, tid, sedan formuläret pa egen rad med
+  `flex`), och en riktig tabell fran 820 px.
 - `regulator.py` orord. Ingen route, ingen logik andrad.
