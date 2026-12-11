@@ -1426,10 +1426,18 @@ background-image:
  url("/static/bg-winter.jpg");
 background-position:center top,center top;background-size:cover,cover;
 background-repeat:no-repeat,no-repeat}
-header{display:flex;justify-content:space-between;align-items:center;gap:10px;
-max-width:1000px;margin:0 auto;padding:16px 16px 6px}
-header h1{font-size:1em;margin:0;letter-spacing:.16em;text-transform:uppercase;
-font-weight:700;color:var(--ink);display:flex;align-items:center;gap:10px}
+/* v1.2.5: sidhuvudet ar en egen glasbar. Tidigare lag titeln direkt pa
+   bilden utan bakgrund och sag ocentrerad ut. Nu: centrerad, klibbar fast,
+   samma genomskinlighet som korten. */
+header{position:sticky;top:0;z-index:15;display:flex;justify-content:center;
+align-items:center;gap:10px;
+padding:calc(12px + env(safe-area-inset-top)) 16px 11px;
+background:rgba(15,16,19,.55);border-bottom:1px solid rgba(255,255,255,.08);
+-webkit-backdrop-filter:blur(18px) saturate(140%);
+backdrop-filter:blur(18px) saturate(140%)}
+header h1{font-size:.88em;margin:0;letter-spacing:.2em;text-transform:uppercase;
+font-weight:700;color:var(--ink);display:flex;align-items:center;
+justify-content:center;gap:9px}
 main{max-width:1000px;margin:0 auto;padding:8px 14px 34px}
 h2{font-size:.74em;letter-spacing:.16em;text-transform:uppercase;color:var(--mut);
 font-weight:600;margin:28px 4px 10px}
@@ -1490,12 +1498,19 @@ width:100%;max-width:100%;font-size:16px;font-family:inherit;
 transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}
 input:focus,select:focus{outline:none;border-color:var(--gold);
 background:rgba(255,255,255,.11);box-shadow:0 0 0 3px rgba(246,196,83,.22)}
-button{background:var(--gold);color:#17181c;border:none;border-radius:12px;
-padding:12px 20px;font-family:inherit;font-size:1em;font-weight:650;letter-spacing:-.01em;
-margin-top:10px;cursor:pointer;transition:filter .16s ease,transform .06s ease}
-button:hover{filter:brightness(1.06)}
+/* v1.2.5: knapparna ar glas som resten. Guld ar en ACCENT, inte en
+   bakgrundsfarg - den anvands bara dar den betyder nagot: valt lage
+   (.cur) och .primary. Innan var varje knapp gul, aven de ovalda. */
+button{background:rgba(255,255,255,.10);color:var(--ink);
+border:1px solid rgba(255,255,255,.16);border-radius:12px;
+padding:12px 20px;font-family:inherit;font-size:1em;font-weight:600;
+letter-spacing:-.01em;margin-top:10px;cursor:pointer;
+transition:background .16s ease,border-color .16s ease,transform .06s ease}
+button:hover{background:rgba(255,255,255,.17)}
 button:active{transform:translateY(1px)}
-button.ghost{background:rgba(255,255,255,.06);color:var(--ink);border:1px solid var(--line)}
+button.ghost{background:transparent;border:1px solid var(--line)}
+button.primary,.setbtns button.cur{background:var(--gold);color:#17181c;
+border-color:transparent;font-weight:650}
 table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}
 td,th{padding:9px 10px;border-bottom:1px solid rgba(255,255,255,.08);
 text-align:left;vertical-align:top;white-space:nowrap}

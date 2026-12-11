@@ -279,3 +279,17 @@ v0.25 (efter kodgranskning, punkt 1):
   (topic i monospace, varde, tid, sedan formuläret pa egen rad med
   `flex`), och en riktig tabell fran 820 px.
 - `regulator.py` orord. Ingen route, ingen logik andrad.
+
+## v1.2.5 (2026-12-11)
+- SIDHUVUDET ar en egen glasbar: `position:sticky`, centrerat innehall,
+  `rgba(15,16,19,.55)` + `backdrop-filter: blur(18px)`, tunn underkant och
+  `env(safe-area-inset-top)` for telefoner med urtag. Tidigare lag titeln
+  direkt pa bilden utan bakgrund - den sag ocentrerad ut for att det inte
+  fanns nagon yta att centrera mot.
+- KNAPPARNA ar glas, inte guld. Guld ar en accent som bara betyder nagot:
+  valt lage i `.setbtns button.cur` och `button.primary`. Innan var varje
+  knapp solid guld, aven de ovalda - tio gula knappar pa en sida ar tio
+  gula knappar for mycket.
+- Test: `test_header_is_a_centered_glass_bar_v125`,
+  `test_buttons_are_glass_not_solid_gold_v125`.
+- `regulator.py` orord. Ingen route, ingen logik andrad.
