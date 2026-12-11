@@ -158,3 +158,29 @@ v0.25 (efter kodgranskning, punkt 1):
 - `discovery_cfg()` tar `expire_after` som valfri parameter (default: av).
 - Test: `test_discovery_expire_after_inject_v020` (Inject/Influence får
   expire_after, ute/rum/mode/next_target får det inte).
+
+## v1.2.0 (2026-12-12)
+- SEKUNDÄRSIDAN IN I MQTT (`sec_fram_c`, `sec_retur_c`): husets EGEN krets
+  (RVA -> radiatorerna), till skillnad från primärsidan `t1_c`/`t2_c` som är
+  fjärrvärmenätet från Kamstrup-mätaren. Två nya roller + egna topics:
+  `mqtt-rva-heat/sec/fram_c`, `.../retur_c` och det härledda
+  `.../delta_k` (fram − retur, K).
+- Rollerna pekar redan från start på vårt EGET kontrakt, så topicarna är
+  desamma idag (Zigbee/HA som producent) och i morgon (ESP32:ns DS18B20).
+  Bara producenten byts — HA-entiteter, SQLite-loggen och regulatorn är
+  oförändrade. Kopplas rollen till en främmande topic (t.ex.
+  `zigbee2mqtt/panna|temperature`) speglas värdet till kontraktet, men BARA
+  när ett NYTT värde anlänt: en tyst upprepning varje cykel skulle göra ett
+  dött värde evigt "färskt". Pekar rollen redan på kontraktet speglas
+  ingenting (vi publicerar aldrig på en topic vi själva prenumererar på).
+- HA-discovery: 3 nya sensorer (`Sekundär framledning`, `Sekundär
+  returledning`, `Sekundärt ΔT`) med `expire_after = plant.expire_after_s`
+  (default 1800 s), längre än inject-kontraktets 180 s eftersom en
+  batterigivare rapporterar glest med flit. ΔT får enhet K och ingen
+  `device_class` (en skillnad ska inte enhetsomvandlas).
+- `plant.expire_after_s` styr både discovery-timeouten och hur gammalt ett
+  sekundärvärde får vara innan det slutar loggas (`sample_max_age`).
+- Sekundärsidan är OBSERVATION: den går inte in i `compute_inject` eller
+  `auto_regulate`. Regulatorn är orörd i den här versionen.
+- Test: 5 nya i `tests/test_regulator.py` (roller/kontrakt, discovery,
+  spegling + ΔT, eko-vakten, död givare, "når aldrig regulatorn").

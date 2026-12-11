@@ -942,8 +942,9 @@ def test_discovery_includes_givare_v019():
         assert c["state_topic"] == topic
         assert c["device_class"] == "temperature" and c["unit_of_measurement"] == "°C"
         assert c["device"]["identifiers"] == ["mqtt-rva-heat"]
-    # hela upplagan: 14 sensorer (13 + Nästa mål, v0.23) + 2 number-sliders
-    assert len(cfgs) == 14
+    # hela upplagan: 17 sensorer (13 + Nästa mål v0.23 + sekundärsidan 3, v1.2)
+    # + 2 number-sliders
+    assert len(cfgs) == 17
     # v0.23: Nästa mål plockar målet ur JSON-payloaden + allt som attribut
     c = cfgs["homeassistant/sensor/mqtt_rva_heat_next_target_c/config"]
     assert c["value_template"] == "{{ value_json.target_c }}"
@@ -971,6 +972,153 @@ def test_discovery_expire_after_inject_v020():
         assert "expire_after" not in cfgs[f"homeassistant/sensor/{uid}/config"]
     assert app.discovery_cfg("x", "X", "t", "C") and "expire_after" not in \
         json.loads(app.discovery_cfg("x", "X", "t", "C"))
+
+
+# ---------------------------------------------------------------------------
+# v1.2: sekundärsidan (husets egen krets) = observation, aldrig reglering
+# ---------------------------------------------------------------------------
+
+def _sec_reset():
+    """Nollställ sekundärsidans tillstånd (roller, spegelminne, samples)."""
+    app.CONFIG["topics"]["sec_fram_c"] = "mqtt-rva-heat/sec/fram_c"
+    app.CONFIG["topics"]["sec_retur_c"] = "mqtt-rva-heat/sec/retur_c"
+    app._state["sec_mirror"].clear()
+    for role in app._SEC_ROLES:
+        app._state["samples"].pop(role, None)
+
+
+def test_secondary_roles_and_own_contract_v120():
+    # Två roller finns och pekar (via merge-backfill) på vårt eget kontrakt:
+    # samma topics i dag med Zigbee/HA som producent som i morgon med ESP32.
+    for role, topic in (("sec_fram_c", "mqtt-rva-heat/sec/fram_c"),
+                        ("sec_retur_c", "mqtt-rva-heat/sec/retur_c")):
+        assert role in app.ROLES, role
+        assert role in app.CONFIG["topics"]        # backfill via merge
+        assert app.role_topic(role) == topic
+    # 'topic|jsonnyckel' får inte läcka ut i topicnamnet
+    app.CONFIG["topics"]["sec_fram_c"] = "zigbee2mqtt/panna|temperature"
+    try:
+        assert app.role_topic("sec_fram_c") == "zigbee2mqtt/panna"
+    finally:
+        _sec_reset()
+
+
+def test_secondary_discovery_expire_v120():
+    PUBLISHED.clear()
+    app.publish_discovery(_ClientStub())
+    cfgs = {t: json.loads(p) for t, p in PUBLISHED
+            if t.startswith("homeassistant/sensor/")}
+    exp = app.CONFIG["plant"]["expire_after_s"]
+    assert exp > 3 * app.CYCLE_S      # glest rapporterande givare, inte 180 s
+    for uid, topic, dc in (
+            ("mqtt_rva_heat_sec_fram_c", "mqtt-rva-heat/sec/fram_c", "temperature"),
+            ("mqtt_rva_heat_sec_retur_c", "mqtt-rva-heat/sec/retur_c", "temperature"),
+            ("mqtt_rva_heat_sec_delta_k", "mqtt-rva-heat/sec/delta_k", None)):
+        c = cfgs[f"homeassistant/sensor/{uid}/config"]
+        assert c["state_topic"] == topic
+        assert c["expire_after"] == exp
+        if dc:
+            assert c["device_class"] == "temperature"
+        else:   # ΔT är en differens: enhet K, ingen temperaturklass
+            assert c["unit_of_measurement"] == "K"
+            assert "device_class" not in c
+
+
+def test_secondary_mirror_and_delta_v120():
+    # Rollen är kopplad till en ZIGBEE-topic (dagens läge, innan ESP32:n
+    # finns): värdet skall speglas till vårt eget kontrakt sec/...
+    _sec_reset()
+    app.CONFIG["topics"]["sec_fram_c"] = "zigbee2mqtt/panna"
+    app.CONFIG["topics"]["sec_retur_c"] = "zigbee2mqtt/panna"
+    PUBLISHED.clear()
+    now = time.time()
+    app._state["samples"]["sec_fram_c"] = {"ts": now, "value": 61.24,
+                                          "topic": "zigbee2mqtt/panna"}
+    app._state["samples"]["sec_retur_c"] = {"ts": now, "value": 41.04,
+                                           "topic": "zigbee2mqtt/panna"}
+    try:
+        out = app.publish_secondary(_ClientStub())
+        pub = dict(PUBLISHED)
+        assert pub["mqtt-rva-heat/sec/fram_c"] == 61.24
+        assert pub["mqtt-rva-heat/sec/retur_c"] == 41.04
+        assert pub["mqtt-rva-heat/sec/delta_k"] == 20.2
+        assert out["sec_delta_k"] == 20.2
+        # Ingen upprepning: SAMMA sample får inte speglas två gånger, annars
+        # ser ett dött värde levande ut i all evighet. ΔT däremot är VÅRT
+        # värde och räknas om varje cykel så länge båda givarna är färska.
+        PUBLISHED.clear()
+        app.publish_secondary(_ClientStub())
+        assert [t for t, _ in PUBLISHED] == ["mqtt-rva-heat/sec/delta_k"]
+    finally:
+        _sec_reset()
+
+
+def test_secondary_never_echoes_on_own_contract_v120():
+    # När rollen pekar på kontraktet (ESP32:ns DS18B20 i morgon) får vi aldrig
+    # publicera på en topic vi själva prenumererar på: vårt eget eko skulle
+    # göra värdet "färskt" och en tyst givare kunde aldrig upptäckas.
+    _sec_reset()
+    PUBLISHED.clear()
+    now = time.time()
+    app._state["samples"]["sec_fram_c"] = {
+        "ts": now, "value": 60.0, "topic": "mqtt-rva-heat/sec/fram_c"}
+    app._state["samples"]["sec_retur_c"] = {
+        "ts": now, "value": 40.0, "topic": "mqtt-rva-heat/sec/retur_c"}
+    try:
+        app.publish_secondary(_ClientStub())
+        topics = [t for t, _ in PUBLISHED]
+        assert "mqtt-rva-heat/sec/fram_c" not in topics
+        assert "mqtt-rva-heat/sec/retur_c" not in topics
+        assert "mqtt-rva-heat/sec/delta_k" in topics   # ΔT härleds ändå
+    finally:
+        _sec_reset()
+
+
+def test_secondary_dead_sensor_publishes_nothing_v120():
+    _sec_reset()
+    app.CONFIG["topics"]["sec_fram_c"] = "zigbee2mqtt/panna"
+    app.CONFIG["topics"]["sec_retur_c"] = "zigbee2mqtt/panna"
+    PUBLISHED.clear()
+    old = time.time() - app.sec_expire_s() - 5
+    app._state["samples"]["sec_fram_c"] = {"ts": old, "value": 60.0,
+                                          "topic": "zigbee2mqtt/panna"}
+    app._state["samples"]["sec_retur_c"] = {"ts": time.time(), "value": 40.0,
+                                           "topic": "zigbee2mqtt/panna"}
+    try:
+        out = app.publish_secondary(_ClientStub())
+        assert out["sec_fram_c"] is None            # död givare speglas inte
+        assert "sec_delta_k" not in out             # ΔT kräver båda färska
+        assert [t for t, _ in PUBLISHED] == ["mqtt-rva-heat/sec/retur_c"]
+        # ... och det döda värdet hamnar inte i SQLite-loggen
+        assert app.get_sample("sec_fram_c",
+                              app.sample_max_age("sec_fram_c")) is None
+        assert app.get_sample("sec_retur_c",
+                              app.sample_max_age("sec_retur_c")) == 40.0
+        assert app.get_sample("ute_temp_c") is None     # oförändrad default
+    finally:
+        _sec_reset()
+
+
+def test_secondary_is_observation_not_regulation_v120():
+    # Regulatorn skall vara orörd: sekundärsidan får varken finnas i
+    # regulator.py eller påverka Inject.
+    import regulator as regmod
+    src = inspect.getsource(regmod)
+    assert "sec_fram" not in src and "sec_retur" not in src
+    p = dict(app.CONFIG["injector"])
+    w = {"koldfaktor_c": -12.0, "temp_c": -8.0, "solar_wm2": 40.0,
+         "forecast_drop_c": -1.5}
+    before = app.compute_inject(-8.0, w, p)
+    _sec_reset()
+    now = time.time()
+    app._state["samples"]["sec_fram_c"] = {"ts": now, "value": 78.0,
+                                          "topic": "x"}
+    app._state["samples"]["sec_retur_c"] = {"ts": now, "value": 18.0,
+                                           "topic": "x"}
+    try:
+        assert app.compute_inject(-8.0, w, p) == before
+    finally:
+        _sec_reset()
 
 
 # ---------------------------------------------------------------------------
