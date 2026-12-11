@@ -9,7 +9,9 @@ plainly what **cannot** be measured yet, and keeps the two apart.
 
 The house: 140 m² in Borlänge, district heating, a Siemens RVA36.531 substation
 controller, and a QAC31 outdoor sensor that two different boxes have emulated —
-Ngenic first, MRH later.
+an external optimiser first, MRH later. That optimiser is called *the external
+controller* throughout this page; it is a closed commercial box, and the point
+here is only what it did to the plant, not what it is called.
 
 ## 1. Two sides of the plant, and only one of them is instrumented
 
@@ -75,7 +77,7 @@ With curve 13 (`TVw = 20 + 1,30·(20 − TAgem)`) clamped between TVmin 8 and TV
 
 **The lever is wide.** Inject runs from +20 (heating off) down to about −26 °C,
 where TVmax takes over. That is the real authority window — not the ±2 K idea,
-which came from a window where Ngenic's own output was clamped.
+which came from a window where the external controller's own output was clamped.
 
 **A step in Inject lands 75 % at once.** With row 70 = 1 the blend is ¾/¼, so
 three quarters of a step reach the curve within the next 10-minute computation
@@ -126,7 +128,7 @@ C · dT_room/dt = P − UA · (T_room − outdoor)
 
 | Quantity | Value | How |
 |---|---|---|
-| `UA` | **≈ 0,16 kW/K** (~1,2 W/m²K for 140 m²) | slope of power against outdoor temperature, pre-Ngenic year, n = 6377 |
+| `UA` | **≈ 0,16 kW/K** (~1,2 W/m²K for 140 m²) | slope of power against outdoor temperature, the year before the external controller, n = 6377 |
 | `C` | not fitted | ~48 h time constant implies `C ≈ 28 MJ/K`; starting guess only |
 | Acceptance | **± 0,3 K** on `T_room` | with `P` as the only input. If it fails, the harness must not judge a control idea |
 
@@ -141,7 +143,7 @@ C · dT_room/dt = P − UA · (T_room − outdoor)
 
 ### The standing error is a parallel offset, not a slope error
 
-Room temperature by outdoor band, year before Ngenic:
+Room temperature by outdoor band, the year before the external controller:
 
 | Outdoor | −16…−12 | −12…−8 | −8…−4 | −4…0 | 0…+4 | +4…+8 | +8…+12 | +12…+16 |
 |---|---|---|---|---|---|---|---|---|
@@ -159,21 +161,26 @@ Note that **row 64 is 0,0 K** on this unit, so the offset is not a shift that
 somebody entered — it means the curve delivers slightly more heat than this
 house needs at every outdoor temperature. The correct remedy is still a
 parallel one, because 4.14 says every setpoint adjustment *is* a parallel
-shift: lower the normal value (room temperature) by ≈ 1,3 K, which moves the
-whole curve down. Changing the slope instead would fix the cold end and make
-the mild end worse — and with adaption off (row 71 = 0) and no room sensor,
-nothing will ever correct it by itself.
+shift. Changing the slope instead would fix the cold end and make the mild end
+worse — and with adaption off (row 71 = 0) and no room sensor, nothing will ever
+correct it by itself.
 
-Worth roughly **1,3 K × 5,0 kWh/day × ~200 heating days ≈ 1 300 kWh ≈ 1 700
-kr/year** at 1,30 kr/kWh — an order of magnitude less than a naive
+One caveat on this number: it was measured against whatever room setpoint was
+in force at the time, not against 22,5 °C. It says the *shape* of the error is
+flat; it does not say the trim is 1,3 K once the knob is set to the temperature
+the house should hold. Section 7 is how that gets measured properly.
+
+If the residual trim lands near 1,3 K it is worth roughly **1,3 K × 5,0 kWh/day
+× ~200 heating days ≈ 1 300 kWh ≈ 1 700 kr/year** at 1,30 kr/kWh — an order of
+magnitude less than a naive
 "2,9 K below the design point" calculation, because the warm-season overshoot
 is internal and solar gain, which the controller never caused and cannot
 remove.
 
 ## 5. A number the data cannot answer
 
-Measured inside the Ngenic window, the two drivers of the *primary* supply
-separated as
+Measured inside the external controller's window, the two drivers of the
+*primary* supply separated as
 
 ```
 T1 = 65,3 − 1,84 · outdoor − 0,86 · influence      R² 0,69
@@ -200,10 +207,11 @@ Recorded so the same trap is not walked into again.
    against outdoor temperature. T1 is the **network's** supply. The fit
    describes the utility's curve. The agreement with 1,30 is a coincidence.
 2. *"The curve is bent and flattens below −2 °C, so Inject has no authority
-   there."* Same confusion, seen through a window where Ngenic was injecting
-   cooling.
-3. *"Influence has no authority once the primary return passes 50 °C."* Ngenic's
-   own `influence` sat at its +24 / −13 limits 44 % of the time. When a
+   there."* Same confusion, seen through a window where the external controller
+   was injecting cooling.
+3. *"Influence has no authority once the primary return passes 50 °C."* The
+   external controller's own `influence` sat at its +24 / −13 limits 44 % of the
+   time. When a
    controller's output is clamped, the plant looks saturated; that was the
    controller, not the plant.
 4. *"The supply follows Inject with zero lag."* Measured against T1, which does
@@ -220,7 +228,64 @@ controller's output.** The rule that comes out of it: never identify a
 controller's curve or a plant limit from a signal that the controller does not
 produce.
 
-## 7. What is needed to close the model
+## 7. Commissioning: parallel shift or slope
+
+The unit is to be run at knob **22,5 °C**, row 64 = 0,0 K, S1 = 13 for several
+weeks before anything is turned. That is not indecision: the two levers scale
+differently, so one series of measurements can tell them apart — but only if the
+anchor is fixed first.
+
+**The anchor is the knob (3.2)**, the normal room temperature the curve is drawn
+to hold. It is also the fail-safe temperature: if the injector disappears the
+RVA falls back on curve + knob, with adaption off (row 71 = 0) and no room
+sensor. Setting it to what the house should hold unaided is therefore the one
+free move available, and it has to be honest — the trim belongs in row 64, not
+bent into the knob, or the display stops meaning what it says.
+
+**Why the levers separate.** Both change room temperature, but not in the same
+shape:
+
+| Lever | Room change at +10 °C | at 0 °C | at −20 °C |
+|---|---|---|---|
+| Parallel shift 1,0 K (row 64, or the knob) | 1,0 K | 1,0 K | 1,0 K |
+| Slope S1, one step of 0,5 | 0,25 K | 0,5 K | 1,0 K |
+
+A slope error enters the supply setpoint as `δS1/10 · (20 − TAgem)`, so it
+disappears at +20 °C outdoor and doubles towards −20. A shift does not. That is
+the whole diagnostic.
+
+Let `e` = measured room − wanted room (positive = too warm):
+
+| Pattern across outdoor temperature | Diagnosis | Remedy |
+|---|---|---|
+| `e` flat | slope is right | row 64 = −`e` |
+| `e` rises as it gets colder (warmer in cold weather) | too steep | lower S1 |
+| `e` falls as it gets colder (colder in cold weather) | too shallow | raise S1 |
+
+With two bands, `δS1 ≈ 1,33 · (e at −15 °C − e at 0 °C)`, rounded to 0,5. What
+is left after the slope is corrected is the offset at the +20 °C end,
+`e₀ = e(0) − 10 · (δS1/10)`, and that is what row 64 is for.
+
+**Minimum data.** Both a mild and a cold stretch: one band around 0 °C and one
+around −15 °C. In a Borlänge December–February that is a few weeks, not days —
+which is why the unit is left alone meanwhile.
+
+**The confounder, and the one way around it.** The injector is itself a parallel
+shift, so a room error measured while it runs is the curve's error *plus* its
+deliberate offset, and the two cannot be separated. There are two honest ways
+through:
+
+1. Run the injector at **zero offset** and read the room error directly, or
+2. Let the external controller converge and read *its* learned offset per
+   outdoor band. That offset is, by construction, a map of what the curve is
+   missing: flat across bands means it is asking for a parallel shift, sloping
+   across bands means it is asking for a slope change.
+
+Either way, discard samples where its output sat at its own limits. It did so
+44 % of the time (section 6, item 3), and a clamped output is not a converged
+one.
+
+## 8. What is needed to close the model
 
 1. **The secondary side** — `sec_fram_c` / `sec_retur_c`. The actuator is now
    documented from the manual, but whether the controller *reaches* its
@@ -236,7 +301,7 @@ produce.
 Already closed: the four RVA rows (64, 69, 70, 71 — see section 2).
 
 
-## 8. Reproducing the numbers
+## 9. Reproducing the numbers
 
 ```python
 import pandas as pd, numpy as np
