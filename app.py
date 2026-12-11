@@ -1700,8 +1700,15 @@ def render(body_t, dash=False, active="hem", **ctx):
     body = env.from_string(body_t).render(**ctx)
     with _lock:
         mqtt_ok = bool(ctx.get("mqtt_ok", _state["mqtt_connected"]))
+    # CSS MASTE vara Markup: <style> ar ett raw-text-element, sa HTML-entiteter
+    # avkodas INTE inuti det. Med autoescape=True blev css=CSS till
+    #   url(&#34;/static/bg-winter.jpg&#34;)   och   content:&#34;&#34;
+    # alltsa ogiltig CSS - webblasaren kastade hela background-image-regeln och
+    # genererade aldrig pseudo-elementet. Samma sak gjorde "Segoe UI" till
+    # &#34;Segoe UI&#34; i font-family (tyst, foll tillbaka pa system-ui). CSS:en ar
+    # en modulkonstant utan anvandarinput, sa Markup ar sakert har.
     return HTMLResponse(env.from_string(BASE_T).render(
-        css=CSS, body=Markup(body), dash=dash, active=active,
+        css=Markup(CSS), body=Markup(body), dash=dash, active=active,
         mqtt_ok=mqtt_ok))
 
 
