@@ -199,3 +199,16 @@ v0.25 (efter kodgranskning, punkt 1):
 - Test: `test_load_config_prunes_unknown_roles_v121` (bort ur minnet OCH filen,
   riktiga kopplingar orörda, ingen omskrivning när inget skräp finns) och
   `test_prune_stale_roles_keeps_roles_v121` (ren funktion + skräpig input).
+
+## v1.2.2 (2026-12-11)
+- README omgjord för att fungera på mobil: ingen tabell (GitHub scrollar
+  tabeller i sidled på telefon), kortare rubriker, arkitekturdiagrammet ritat
+  smalt nog att rymmas utan horisontell scroll.
+- Ny sidhuvudsbild `docs/img/hero-winter.jpg` (1600x900, 16:9, 240 kB).
+  Motiv: rött timmerhus med varma fönster i snölandskap. Fotostil, inte
+  illustration. Kontrollerad nedskalad till 390 px bredd — motivet läses
+  fortfarande tydligt, vilket är telefonbredden GitHub mobil använder.
+- Badge-rad: CI för `test.yml` och `docker-image.yml`, senaste tagg, licens.
+- Referenslistan delad i punktlista med kortfattade beskrivningar i stället
+  för en 14-radig tabell med långa länktexter.
+- Ingen kod ändrad. `regulator.py`, `app.py` och testerna är orörda.
