@@ -1735,6 +1735,55 @@ def _ok_rc():
     return _RC()
 
 
+def test_load_config_prunes_unknown_roles_v121():
+    # v1.2.1: en roll som döpts om (fjv_energy_kwh -> fjv_energy_mwh) lämnade
+    # kvar sin koppling i config.json för alltid. Den var osynlig i /setup
+    # (som renderas ur ROLES) men prenumererades på, loggades och räknades i
+    # "N rollkopplingar" - och skrevs tillbaka vid nästa save_config.
+    import shutil
+    d = Path(tempfile.mkdtemp(prefix="stale-"))
+    old_path, old_bak = app.CONFIG_PATH, app.CONFIG_BAK
+    try:
+        app.CONFIG_PATH = d / "config.json"
+        app.CONFIG_BAK = d / "config.bak"
+        app.CONFIG_PATH.write_text(json.dumps({
+            "mqtt": {"host": "x"},
+            "topics": {"fjv_energy_kwh": "fjv/kamstrup/values|energy",
+                       "fjv_energy_mwh": "fjv/kamstrup/values|energy",
+                       "ute_temp_c": "ha/ute"},
+        }, ensure_ascii=False), encoding="utf-8")
+        cfg = app.load_config()
+        assert "fjv_energy_kwh" not in cfg["topics"]
+        # de riktiga kopplingarna är orörda
+        assert cfg["topics"]["fjv_energy_mwh"] == "fjv/kamstrup/values|energy"
+        assert cfg["topics"]["ute_temp_c"] == "ha/ute"
+        # bara ROLES-nycklar kvar (merge har fyllt på de oanvända med "")
+        assert set(cfg["topics"]) == set(app.ROLES)
+        # ... och skräpet är borta ur FILEN också, annars upprepas varningen
+        # vid varje start och nästa save_config skriver tillbaka det
+        saved = json.loads(app.CONFIG_PATH.read_text(encoding="utf-8"))
+        assert "fjv_energy_kwh" not in saved["topics"]
+        assert saved["topics"]["fjv_energy_mwh"] == "fjv/kamstrup/values|energy"
+        # en config utan skräp skrivs inte om i onödan
+        mtime = app.CONFIG_PATH.stat().st_mtime_ns
+        app.load_config()
+        assert app.CONFIG_PATH.stat().st_mtime_ns == mtime
+    finally:
+        app.CONFIG_PATH, app.CONFIG_BAK = old_path, old_bak
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_prune_stale_roles_keeps_roles_v121():
+    # Ren funktion: bara okända nycklar bort, ROLES orörda, robust mot skräp.
+    cfg = {"topics": {r: f"topic/{r}" for r in app.ROLES}}
+    cfg["topics"]["gammal_roll"] = "nagonstans"
+    assert app.prune_stale_roles(cfg) == ["gammal_roll"]
+    assert set(cfg["topics"]) == set(app.ROLES)
+    assert app.prune_stale_roles({"topics": {}}) == []
+    assert app.prune_stale_roles({}) == []                  # ingen topics alls
+    assert app.prune_stale_roles({"topics": ["x"]}) == []  # trasig typ
+
+
 def test_topic_prefix_migration_v100():
     # v1.0: topic_prefix default ar alltid mqtt-rva-heat
     # (annars byts topics tyst vid uppgradering); ny installation får default.

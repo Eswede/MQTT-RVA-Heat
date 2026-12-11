@@ -184,3 +184,18 @@ v0.25 (efter kodgranskning, punkt 1):
   `auto_regulate`. Regulatorn är orörd i den här versionen.
 - Test: 5 nya i `tests/test_regulator.py` (roller/kontrakt, discovery,
   spegling + ΔT, eko-vakten, död givare, "når aldrig regulatorn").
+
+## v1.2.1 (2026-12-12)
+- GALLRING AV OKÄNDA ROLLKOPPLINGAR: `load_config()` tar bort `topics`-nycklar
+  som inte finns i `ROLES` och skriver tillbaka den städade filen direkt.
+  Bakgrund: en roll som döpts om (`fjv_energy_kwh` -> `fjv_energy_mwh`) lämnade
+  kvar sin koppling för alltid. Den var OSYNLIG i `/setup` (som renderas ur
+  `ROLES`) men prenumererades på, loggades i stdout och räknades i
+  "N rollkopplingar" — och eftersom `save_config` skriver hela diktet skrevs
+  den tillbaka nästa gång regulatorn lärde något. Manuell städning var alltså
+  verkningslös. Nu städas den vid inläsning, med en varningsrad per nyckel.
+- `prune_stale_roles(cfg)`: ren funktion (testbar utan fil), robust mot saknad
+  eller feltypig `topics`.
+- Test: `test_load_config_prunes_unknown_roles_v121` (bort ur minnet OCH filen,
+  riktiga kopplingar orörda, ingen omskrivning när inget skräp finns) och
+  `test_prune_stale_roles_keeps_roles_v121` (ren funktion + skräpig input).
