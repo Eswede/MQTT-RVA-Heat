@@ -146,3 +146,15 @@ v0.25 (efter kodgranskning, punkt 1):
 ## v1.0.0 (2026-12-07)
 - Namnbyte till MQTT-RVA-Heat (MRH), MQTT-prefix `mqtt-rva-heat/`, HA-id `mrh_*`
 - v0.26–v0.28: ESP32-status konsumeras av hjärnan (#5), regulator.py-uppdelning (#9), k_upp online (#7), explorer-fönster (#8), OTA i firmware, boost med prediktiv broms
+
+## v1.1.1 (2026-12-11)
+- HA-DISCOVERY: `expire_after` på Inject och Influence (3 x CYCLE_S = 180 s).
+  Båda topics publiceras bara när `publish.inject = "on"`, så vid avstängd
+  publicering låg deras retained-meddelanden kvar och HA visade ett fryst
+  värde som såg levande ut (upptäckt vid övergången till shadow 11/12).
+  Nu blir entiteterna "unavailable" i stället, med SAMMA 180 s som ESP32:ns
+  `valid_s` i `inject_payload` och dess vakthund i firmware — ett kontrakt,
+  tre konsumenter. Övriga sensorer publiceras varje cykel och påverkas inte.
+- `discovery_cfg()` tar `expire_after` som valfri parameter (default: av).
+- Test: `test_discovery_expire_after_inject_v020` (Inject/Influence får
+  expire_after, ute/rum/mode/next_target får det inte).

@@ -430,7 +430,8 @@ def parse_value(payload: bytes, key: str = None):
     return None
 
 
-def discovery_cfg(unique_id, name, state_topic, uom, device_class=None):
+def discovery_cfg(unique_id, name, state_topic, uom, device_class=None,
+                  expire_after=None):
     cfg = {
         "name": name, "unique_id": unique_id, "object_id": unique_id,
         "state_topic": state_topic,
@@ -440,7 +441,18 @@ def discovery_cfg(unique_id, name, state_topic, uom, device_class=None):
     }
     if device_class:
         cfg["device_class"] = device_class
+    if expire_after:
+        cfg["expire_after"] = int(expire_after)
     return json.dumps(cfg)
+
+
+# v1.1: Inject/Influence publiceras bara när publish.inject = "on"
+# (control_loop). Stängs publiceringen av ligger deras retained-meddelanden
+# kvar och HA visar ett fruset värde som ser levande ut - det var sista
+# siffran före avstängningen. expire_after gör entiteten "unavailable" i
+# stället, med SAMMA 3 x CYCLE_S som ESP32:ns valid_s i inject_payload och
+# dess vakthund i firmware. Ett kontrakt, tre konsumenter.
+_EXPIRE_UIDS = ("mqtt_rva_heat_inject_temp_c", "mqtt_rva_heat_influence_c")
 
 
 def publish_discovery(client):
@@ -488,6 +500,8 @@ def publish_discovery(client):
             # v0.23: payloaden är JSON => plocka målet + allt som attribut
             cfg["value_template"] = "{{ value_json.target_c }}"
             cfg["json_attributes_topic"] = topic
+        if uid in _EXPIRE_UIDS:
+            cfg["expire_after"] = 3 * CYCLE_S   # = ESP32:ns valid_s
         if uom is None:  # mode: bara en etikett, ingen enhet
             cfg.pop("unit_of_measurement")
             cfg.pop("state_class", None)

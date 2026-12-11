@@ -952,6 +952,27 @@ def test_discovery_includes_givare_v019():
                if t.startswith("homeassistant/number/")) == 2
 
 
+def test_discovery_expire_after_inject_v020():
+    # v1.1: Inject/Influence publiceras bara nar publish.inject = "on".
+    # Utan expire_after ligger deras retained-varde kvar i HA som ett fryst
+    # varde som ser levande ut (upptackt 11/12 2026 vid overgang till shadow).
+    # 3 x CYCLE_S = ESP32:ns valid_s = dess vakthund.
+    PUBLISHED.clear()
+    app.publish_discovery(_ClientStub())
+    cfgs = {t: json.loads(p) for t, p in PUBLISHED
+            if t.startswith("homeassistant/sensor/")}
+    for uid in ("mqtt_rva_heat_inject_temp_c", "mqtt_rva_heat_influence_c"):
+        assert cfgs[f"homeassistant/sensor/{uid}/config"]["expire_after"] \
+            == 3 * app.CYCLE_S
+    # Ovriga sensorer publiceras varje cykel och skall INTE ga ut pa tid:
+    # ett aldrig satt expire_after far inte smyga in via discovery_cfg.
+    for uid in ("mqtt_rva_heat_ute_temp_c", "mqtt_rva_heat_room_temp_c",
+                "mqtt_rva_heat_mode", "mqtt_rva_heat_next_target_c"):
+        assert "expire_after" not in cfgs[f"homeassistant/sensor/{uid}/config"]
+    assert app.discovery_cfg("x", "X", "t", "C") and "expire_after" not in \
+        json.loads(app.discovery_cfg("x", "X", "t", "C"))
+
+
 # ---------------------------------------------------------------------------
 # v0.20: webbgränssnitt - PWA-skal, statiska filer, API, mobil dashboard
 # ---------------------------------------------------------------------------
