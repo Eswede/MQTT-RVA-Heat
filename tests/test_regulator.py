@@ -1156,11 +1156,21 @@ def test_webapp_winter_background_v122():
     assert "background-attachment" not in decl
     # alla sidor får samma skal, alltså samma bakgrund
     for active in ("hem", "styrning", "topics", "installningar"):
-        html = app.render("<p>x</p>", active=active).content
-        # jinja escapar citattecknen i CSS:en - jamfor de delar som star kvar
-        assert "body::before" in html
-        assert "/static/bg-winter.jpg" in html
-        assert '<img src="/static/bg-winter.jpg"' not in html
+        html = app.render("<p>x</p>", active=active)
+        html = getattr(html, "content", None) or html.body
+        if isinstance(html, bytes):
+            html = html.decode()
+        style = html[html.find("<style>"):html.find("</style>")]
+        # <style> är raw text: HTML-entiteter avkodas INTE inuti det. Escapas
+        # CSS:en blir url(&#34;...&#34;) ogiltig och background-image kastas av
+        # webbläsaren — bilden syns aldrig, utan ett enda felmeddelande.
+        # Det var precis buggen: "/static/bg-winter.jpg" in html var sant
+        # även när CSS:en var oanvändbar.
+        assert "&#" not in style, active
+        assert 'url("/static/bg-winter.jpg")' in style, active
+        assert 'content:""' in style, active
+        assert "body::before" in style, active
+        assert '<img src="/static/bg-winter.jpg"' not in html, active
 
 
 def test_webapp_dashboard_mobile_v020():
