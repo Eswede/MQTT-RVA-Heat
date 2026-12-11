@@ -199,3 +199,30 @@ v0.25 (efter kodgranskning, punkt 1):
 - Test: `test_load_config_prunes_unknown_roles_v121` (bort ur minnet OCH filen,
   riktiga kopplingar orörda, ingen omskrivning när inget skräp finns) och
   `test_prune_stale_roles_keeps_roles_v121` (ren funktion + skräpig input).
+
+## v1.2.2 (2026-12-11)
+- BAKGRUNDSBILD I WEBB-UI: `static/bg-winter.jpg` (1280x720, 90 kB, latt
+  oskarp) som sidobakgrund pa ALLA sidor - inte som sidhuvud och inte som
+  `<img>` i markup. Eget `body::before`-lager med `position:fixed` och
+  `z-index:-1` i stallet for `background-attachment:fixed`: iOS behandlar
+  "fixed" som "scroll" och stracker da bilden over hela den scrollbara
+  hojden. Ett morkt gradientlager ovanpa bilden haller kontrasten; korten
+  ar ogenomskinliga och texten vit som forut.
+- `.jpg` vitlistad i `_STATIC_TYPES` (image/jpeg). Utan den gav
+  `/static/bg-winter.jpg` 404 och CSS:en hade pekat pa en fil som aldrig
+  kom fram.
+- Test: `test_webapp_winter_background_v122` (bakgrund, inte `<img>`,
+  inget `background-attachment`), `test_static_winter_background_v122`
+  (route 200 + image/jpeg) och en utokad statisk-filer-kontroll.
+- README omgjord för att fungera på mobil: ingen tabell (GitHub scrollar
+  tabeller i sidled på telefon), kortare rubriker, arkitekturdiagrammet ritat
+  smalt nog att rymmas utan horisontell scroll.
+- Ny sidhuvudsbild `docs/img/hero-winter.jpg` (1600x900, 16:9, 240 kB).
+  Motiv: rött timmerhus med varma fönster i snölandskap. Fotostil, inte
+  illustration. Kontrollerad nedskalad till 390 px bredd — motivet läses
+  fortfarande tydligt, vilket är telefonbredden GitHub mobil använder.
+- Badge-rad: CI för `test.yml` och `docker-image.yml`, senaste tagg, licens.
+- Referenslistan delad i punktlista med kortfattade beskrivningar i stället
+  för en 14-radig tabell med långa länktexter.
+- `regulator.py` orörd. I `app.py` bara CSS-blockets body-regel och en
+  vitlistad filändelse — ingen route, ingen logik, ingen reglering.

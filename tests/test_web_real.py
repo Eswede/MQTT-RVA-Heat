@@ -74,3 +74,30 @@ def test_setup_html_hides_mqtt_password(client):
     r = client.get("/setup")
     assert r.status_code == 200
     assert "hemligt-losen-123" not in r.text
+
+
+def test_static_winter_background_v122(client):
+    """v1.2.2: bakgrundsbilden serveras som image/jpeg.
+
+    .jpg var inte vitlistad i _STATIC_TYPES innan dess, sa /static/ gav 404
+    for bilden - CSS:en hade pekat pa en fil som aldrig kom fram.
+    """
+    r = client.get("/static/bg-winter.jpg")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/jpeg"
+    assert len(r.content) > 50_000
+
+
+def test_winter_background_is_background_not_header(client):
+    """Bilden ska inte ligga som <img> i markup pa nagon sida.
+
+    jinja escapar citattecknen i CSS:en (autoescape), sa bada formerna
+    maste kontrolleras - annars gar testet igenom av bara farten.
+    """
+    variants = ('"/static/bg-winter.jpg"', "&#34;/static/bg-winter.jpg&#34;")
+    for p in ["/", "/setup", "/tuning"]:
+        html = client.get(p).text
+        for v in variants:
+            assert ("<img src=" + v) not in html, (p, v)
+        assert "/static/bg-winter.jpg" in html, p
+    assert "body::before" in client.get("/").text
