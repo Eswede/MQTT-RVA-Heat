@@ -209,40 +209,30 @@ the manual's standard value 12,5 corresponds to slope 1,24.
 | Room compensation | none |
 | Other adjustments | none |
 
-That confirms the scale. The programmed **1,30** sits inside the plausible range
-of the fitted slope, but see the damping note below: the estimate moves between
-1,4 and 2,0 depending on how the controller's outdoor-temperature damping is
-modelled, so the two sources agree in size — not to 14 %.
+That confirms the scale, and the bare-year fit (section 2) pins the slope at
+**1,29** — the same number the controller was programmed with.
 
 ### Three things in the manual that the model must respect
 
 1. **The x axis is "blandad utetemperatur"** — the controller's *damped*
-   outdoor temperature, not the raw sensor. This is measurable, and it matters.
-   Filtering the outdoor series with a single pole and refitting:
-
-   | Damping τ | R² | Slope on outdoor | Diurnal residual span |
-   |---|---|---|---|
-   | 0 (raw) | 0.660 | −1.77 | 6.6 K |
-   | 1 h | 0.682 | −1.84 | 4.8 K |
-   | **3 h** | **0.693** | −1.92 | **3.9 K** |
-   | 4 h | 0.691 | −1.95 | 3.6 K |
-   | 8 h | 0.677 | −2.05 | 4.5 K |
-
-   So τ ≈ **3–4 h**, and half the apparent diurnal error disappears once it is
-   modelled. Two consequences: the model needs this filter, and the slope
-   estimate is **not** independent of it — which is why 1,30 versus the fitted
-   1,4–2,0 cannot be called agreement to 14 %. A step test settles it.
+   outdoor temperature, not the raw sensor. The curve is applied to a filtered
+   signal, which shows up as diurnal structure in the residual: after removing
+   the outdoor dependence, the supply sits ~+3,6 K above prediction around noon
+   and ~−3,0 K around midnight — the signature of a signal that lags the real
+   one by a few hours. A single-pole scan over the Ngenic window put the
+   minimum of that structure near τ ≈ 3–4 h. The damping is therefore real
+   but **not yet identified cleanly**; it matters for fast Inject changes, not
+   for the steady-state curve.
 2. **Row 71 "Adaption reglerkurva"** (0 = inactive, 1 = active) makes the
    controller *self-adapt the curve*, with an adaptation sensitivity that acts
    below +4 °C. Factory default is active. If it is active on this unit there
    **is** a second, slow controller inside the RVA and the "fixed curve"
    assumption is wrong — it would also help explain why the measured slope
    sits 14 % above the programmed one. **Must be read off the unit.**
-3. **Supply setpoint limitation (rows 69/73, factory 80 °C)** — the data says
-   the limit is near **80 °C** (max observed 80,8; p98 at deep cold 79,3), i.e.
-   probably still at factory value. It is *not* what produces the ~71 °C
-   plateau; that is the bent curve. Worth confirming anyway, because it caps
-   the top of the range.
+3. **Supply setpoint limitation (rows 69/73, factory 80 °C)** — the bare year
+   shows supply reaching **92,95 °C** (p95 90,2 at −16 °C), so on this unit the
+   limitation is **not** at the factory 80. Read the row to get the exact value:
+   it caps the top of the actuator range.
 
 ### No time program is visible in the data
 
@@ -260,7 +250,7 @@ So the actuator is:
 T1* = clamp(curve(damped(Inject)), T1_min, T1_max),  possibly adapted slowly by row 71
 ```
 
-Do not treat the "+14 %" as noise until rows 69, 70, 71 and 73 have been read.
+Read rows 69, 70, 71 and 73 before the harness is trusted with a closed loop.
 
 ## 7. Actuation started 2026-11-27, not on install day
 
@@ -281,8 +271,8 @@ commissioning period, not the controller.
 
 ## 8. What is still missing
 
-1. **A fresh export** (1-minute, through today) to confirm nothing changed
-   after 2026-12-09, when the house was handed back to shadow mode.
+1. ~~A fresh export through today.~~ **Done** — 2026-12-11 data is included
+   above; the full year before Ngenic is now the primary identification set.
 2. **The secondary side** (`sec_fram_c` / `sec_retur_c`, already in the MQTT
    contract, sensors not yet installed). Not needed for the model — `P` on the
    primary side is what the house feels — but it separates "the substation is
