@@ -1137,6 +1137,32 @@ def test_webapp_shell_pwa_meta_v020():
     assert "<script>" not in html
 
 
+def test_webapp_winter_background_v122():
+    """v1.2.2: vinterbilden är sidobakgrund, inte sidhuvud.
+
+    Den ska ligga i ett eget fixed-lager bakom innehållet - inte som
+    <img> i markup - och den ska vara synlig på alla sidor, inte bara Hem.
+    """
+    import re
+    css = app.CSS
+    # kommentarerna namner background-attachment - jamfor bara deklarationerna
+    decl = re.sub(r"/\*.*?\*/", "", css, flags=re.S).replace(" ", "")
+    assert "/static/bg-winter.jpg" in decl
+    assert "body::before" in decl
+    assert "z-index:-1" in decl                         # bakom innehållet
+    assert "position:fixed" in decl
+    # iOS: background-attachment:fixed skulle sträcka ut bilden över hela
+    # den scrollbara höjden, så lagret används i stället
+    assert "background-attachment" not in decl
+    # alla sidor får samma skal, alltså samma bakgrund
+    for active in ("hem", "styrning", "topics", "installningar"):
+        html = app.render("<p>x</p>", active=active).content
+        # jinja escapar citattecknen i CSS:en - jamfor de delar som star kvar
+        assert "body::before" in html
+        assert "/static/bg-winter.jpg" in html
+        assert '<img src="/static/bg-winter.jpg"' not in html
+
+
 def test_webapp_dashboard_mobile_v020():
     app.CONFIG["mqtt"]["host"] = "broker.test"
     html = app.dashboard().content
@@ -1211,9 +1237,12 @@ def test_webapp_static_files_v020():
     assert r.filename.name == "manifest.webmanifest"
     assert r.media_type == "application/manifest+json"
     assert '"name": "MQTT RVA Heat"' in r.filename.read_text(encoding="utf-8")
-    for f in ("hero.svg", "sw.js", "app.js", "icon-192.png", "icon-512.png"):
+    for f in ("hero.svg", "sw.js", "app.js", "icon-192.png", "icon-512.png",
+              "bg-winter.jpg"):
         assert (app._STATIC_DIR / f).is_file(), f
     assert app.static_file("hero.svg").media_type == "image/svg+xml"
+    # v1.2.2: jpg vitlistad för sidobakgrunden - och bara kända ändelser
+    assert app.static_file("bg-winter.jpg").media_type == "image/jpeg"
     # path-traversal och okända filer stängs ute
     assert app.static_file("../app.py").status_code == 404
     assert app.static_file("saknas.png").status_code == 404

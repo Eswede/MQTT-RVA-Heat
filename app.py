@@ -1402,6 +1402,18 @@ CSS = """
 html{-webkit-text-size-adjust:100%}
 body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);
 color:#fff;margin:0;color-scheme:dark;padding-bottom:calc(78px + env(safe-area-inset-bottom))}
+/* v1.2.2: vinterbild som SIDOBAKGRUND (inte sidhuvud). Eget fixed-lager i
+   stallet for background-attachment:fixed - iOS behandlar "fixed" som
+   "scroll", och da skulle bilden stranas ut over hela den scrollbara
+   hojden. Skiktet ligger pa z-index:-1, alltsa bakom allt innehall men
+   framfor kroppens egen farg (som annars propagerar till canvas). */
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+background-image:
+ linear-gradient(180deg,rgba(18,18,18,.55) 0%,rgba(18,18,18,.75) 45%,
+  rgba(18,18,18,.95) 100%),
+ url("/static/bg-winter.jpg");
+background-position:center top,center top;background-size:cover,cover;
+background-repeat:no-repeat,no-repeat}
 header{display:flex;justify-content:space-between;align-items:center;gap:10px;
 max-width:1000px;margin:0 auto;padding:14px 16px 6px}
 header h1{font-size:1.05em;margin:0;letter-spacing:.12em;text-transform:uppercase;
@@ -1855,11 +1867,13 @@ def dashboard():
 
 
 # --------------------------------------------------------------- v0.20 webb
-# Statiska filer (PWA-manifest, service worker, ikoner, hero-bild). Namnet
+# Statiska filer (PWA-manifest, service worker, ikoner, hero- och
+# bakgrundsbild). Namnet
 # vitlistas: inga sökvägar, inga punkter, kända filändelser -> inget
 # path-traversal och inget slumpinnehåll från disken.
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _STATIC_TYPES = {".svg": "image/svg+xml", ".png": "image/png",
+                 ".jpg": "image/jpeg",
                  ".js": "text/javascript", ".webmanifest":
                  "application/manifest+json", ".css": "text/css"}
 
