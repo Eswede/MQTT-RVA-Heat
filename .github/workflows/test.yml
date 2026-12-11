@@ -15,8 +15,15 @@ jobs:
       - name: Installera beroenden
         run: |
           python -m pip install -r requirements.txt -r requirements-dev.txt
-      - name: Kor testsviten
-        run: python -m pytest tests/ -q
+      # TVA korningar med flit. test_regulator.py lagger stubbmoduler i
+      # sys.modules vid import (fastapi, paho, requests, uvicorn) for att
+      # app.py ska ga att importera utan ramverk. Kor man bada filerna i
+      # samma process ser test_web_real.py stubben i stallet for den riktiga
+      # fastapi, och hela filen skippas tyst - tio tester som aldrig kordes.
+      - name: Kor testsviten (logik, stubbad)
+        run: python -m pytest tests/ -q --ignore=tests/test_web_real.py
+      - name: Kor webbtesterna (riktig FastAPI, egen process)
+        run: python -m pytest tests/test_web_real.py -q -rs
       - name: Syntaxkontroll app.py + regulator.py
         run: python -m py_compile app.py regulator.py
       - name: Lint (ruff, E9+F enligt pyproject.toml)

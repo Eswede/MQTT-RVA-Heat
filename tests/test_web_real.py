@@ -23,8 +23,21 @@ try:
     from fastapi.testclient import TestClient  # riktig fastapi + httpx behovs
     import httpx  # noqa: F401
 except Exception:
-    pytest.skip("riktig fastapi/httpx saknas (test_regulator stubbar fastapi)",
-                allow_module_level=True)
+    # Tva helt olika orsaker, samma symptom - behandla dem olika.
+    #  a) fastapi/httpx aer inte installerade -> hoppa over, det aer rimligt
+    #  b) nagon annan testmodul har lagt en STUBB i sys.modules (test_regulator
+    #     gor det vid import, for att app.py ska ga att importera utan ramverk)
+    #     -> da aer filen aldrig korbar i samma pytest-process, och en tyst
+    #     skip skulle dolt hela filen. Sag det rakt ut i stallet.
+    # En stubbad modul har ingen __file__; en riktig har det.
+    _fa = sys.modules.get("fastapi")
+    _shadowed = _fa is not None and getattr(_fa, "__file__", None) is None
+    pytest.skip(
+        "fastapi aer stubbad av test_regulator.py - kor den haer filen i en"
+        " egen pytest-process: pytest tests/test_web_real.py -q"
+        if _shadowed else
+        "riktig fastapi/httpx saknas (installera requirements-dev.txt)",
+        allow_module_level=True)
 
 import app as appmod
 
