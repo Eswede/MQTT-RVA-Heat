@@ -227,14 +227,14 @@ produce.
    setpoint cannot be seen from the primary side at all: a starved substation
    and a throttling one look identical there. This is the one remaining blind
    spot.
-2. **Four rows on the RVA36.531**: 64 (parallel shift, expected 0,0), 69
-   (TVmax, default 80), 70 (building type — decides ½ or ¾ weighting), 71
-   (adaption). All four are readable in a minute and three of them change the
-   numbers above.
-3. **A step test** with nobody at home: move `Inject` 5 K for ~5 h. Half the
-   step should land on the secondary supply within 10 minutes and the rest
-   over the following hours — which tests the documented blend directly, and
-   gives the actuator gain without any confounding.
+2. **A step test** with nobody at home: move `Inject` 5 K for ~5 h. With
+   row 70 = 1, three quarters of the step should land on the secondary supply
+   within 10 minutes and the last quarter over the following hours — which
+   tests the documented blend directly, and gives the actuator gain without
+   any confounding.
+
+Already closed: the four RVA rows (64, 69, 70, 71 — see section 2).
+
 
 ## 8. Reproducing the numbers
 
