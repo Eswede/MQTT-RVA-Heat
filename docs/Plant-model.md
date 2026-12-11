@@ -147,27 +147,48 @@ C · dT_room/dt = P − UA · (T_room − outdoor)
   the whole window with `P` as the only input. If it cannot, the harness must
   not be used to judge a control idea.
 
-## 6. RVA settings, as given by the owner
+## 6. RVA settings
+
+Controller: **Siemens RVA36.531** (district-heating variant, "VILLATVÅAN och
+VILLATREAN" handbook). On this family the curve is entered as **slope × 10**:
+the manual's standard value 12,5 corresponds to slope 1,24.
 
 | Setting | Value |
 |---|---|
-| Heating curve | `b: 13` — interpreted as **1.3 K supply per K outdoor** (scale to confirm) |
+| Heating curve (slope) | `13` → **1,30 K supply per K outdoor** (standard is `12,5` = 1,24) |
 | Night setback | none |
 | Room compensation | none |
 | Other adjustments | none |
 
-This matters more than it looks. With no night setback and no room
-compensation, the observed diurnal shape is **entirely** weather plus the
-return limit — there is no hidden second controller to model. The actuator is
-therefore:
+That confirms the scale: the programmed 1,30 against a measured 1,48 is a 14 %
+difference, i.e. two independent sources in the same place.
+
+### Three things in the manual that the model must respect
+
+1. **The x axis is "blandad utetemperatur"** — the controller's *damped*
+   outdoor temperature, not the raw sensor. The curve is applied to a filtered
+   signal. Our lag scan (section 1) shows the supply follows `Inject` within
+   one 5-minute sample, which bounds the damping constant from above, but the
+   damping still has to be estimated before fast Inject changes can be
+   predicted confidently.
+2. **Row 71 "Adaption reglerkurva"** (0 = inactive, 1 = active) makes the
+   controller *self-adapt the curve*, with an adaptation sensitivity that acts
+   below +4 °C. Factory default is active. If it is active on this unit there
+   **is** a second, slow controller inside the RVA and the "fixed curve"
+   assumption is wrong — it would also help explain why the measured slope
+   sits 14 % above the programmed one. **Must be read off the unit.**
+3. **Supply setpoint limitation (rows 69/73, factory 80 °C)** — a plausible
+   explanation for the measured plateau around 71–73 °C, and for part of what
+   is described as a return ceiling. Read it before modelling the plateau as a
+   physical limit.
+
+So the actuator is:
 
 ```
-T1* = clamp(curve(Inject), T1_min, T1_max),  with the return limit overriding
+T1* = clamp(curve(damped(Inject)), T1_min, T1_max),  possibly adapted slowly by row 71
 ```
 
-and the programmed curve (1.3) agrees with the measured slope (1.48) to within
-14 % — two independent sources, which is the cross-check that makes the fit
-trustworthy rather than merely plausible.
+Do not treat the "+14 %" as noise until rows 69, 70, 71 and 73 have been read.
 
 ## 7. Actuation started 2026-11-27, not on install day
 
@@ -197,8 +218,10 @@ commissioning period, not the controller.
    ceiling into a real radiator model instead of an empirical clamp.
 3. **A step test** with nobody at home: drop `Inject` by 5 K for ~5 h. A step
    identifies `C` and `UA` far better than 23 days of natural variation.
-4. **The scale of `b: 13`** — 1.3 K/K, or an index on a different scale. The
-   fit does not depend on it, but the documentation should be exact.
+4. **Rows 69/70/71/73 on the RVA36.531**: supply setpoint limit, building
+   type, and — most important — `Adaption reglerkurva`. Factory default is
+   active, which would mean a slow second controller inside the substation.
+   The curve scale (`13` = 1,30) is now confirmed against the manual.
 
 ## 9. Reproducing the fit
 
