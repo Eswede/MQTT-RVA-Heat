@@ -160,17 +160,29 @@ the manual's standard value 12,5 corresponds to slope 1,24.
 | Room compensation | none |
 | Other adjustments | none |
 
-That confirms the scale: the programmed 1,30 against a measured 1,48 is a 14 %
-difference, i.e. two independent sources in the same place.
+That confirms the scale. The programmed **1,30** sits inside the plausible range
+of the fitted slope, but see the damping note below: the estimate moves between
+1,4 and 2,0 depending on how the controller's outdoor-temperature damping is
+modelled, so the two sources agree in size — not to 14 %.
 
 ### Three things in the manual that the model must respect
 
 1. **The x axis is "blandad utetemperatur"** — the controller's *damped*
-   outdoor temperature, not the raw sensor. The curve is applied to a filtered
-   signal. Our lag scan (section 1) shows the supply follows `Inject` within
-   one 5-minute sample, which bounds the damping constant from above, but the
-   damping still has to be estimated before fast Inject changes can be
-   predicted confidently.
+   outdoor temperature, not the raw sensor. This is measurable, and it matters.
+   Filtering the outdoor series with a single pole and refitting:
+
+   | Damping τ | R² | Slope on outdoor | Diurnal residual span |
+   |---|---|---|---|
+   | 0 (raw) | 0.660 | −1.77 | 6.6 K |
+   | 1 h | 0.682 | −1.84 | 4.8 K |
+   | **3 h** | **0.693** | −1.92 | **3.9 K** |
+   | 4 h | 0.691 | −1.95 | 3.6 K |
+   | 8 h | 0.677 | −2.05 | 4.5 K |
+
+   So τ ≈ **3–4 h**, and half the apparent diurnal error disappears once it is
+   modelled. Two consequences: the model needs this filter, and the slope
+   estimate is **not** independent of it — which is why 1,30 versus the fitted
+   1,4–2,0 cannot be called agreement to 14 %. A step test settles it.
 2. **Row 71 "Adaption reglerkurva"** (0 = inactive, 1 = active) makes the
    controller *self-adapt the curve*, with an adaptation sensitivity that acts
    below +4 °C. Factory default is active. If it is active on this unit there
@@ -181,6 +193,16 @@ difference, i.e. two independent sources in the same place.
    explanation for the measured plateau around 71–73 °C, and for part of what
    is described as a return ceiling. Read it before modelling the plateau as a
    physical limit.
+
+### No time program is visible in the data
+
+The Siemens factory time program is comfort 20 °C 06:00–22:00 and economy
+18 °C the rest of the day. A night setback would show up as a *rectangular*
+step in the supply around 22:00 and 06:00. After removing the outdoor and
+Inject dependence, the residual has a **smooth diurnal shape** — +3.6 K around
+noon, −3.0 K around midnight — with no step at either boundary. That is the
+signature of the damped outdoor temperature (item 1), not of a time program, so
+the owner's "no night setback" is supported by the data.
 
 So the actuator is:
 
