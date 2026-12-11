@@ -247,7 +247,33 @@ def load_config() -> dict:
             elif isinstance(v, dict) and isinstance(dst[k], dict):
                 merge(dst[k], v)
     merge(cfg, DEFAULT_CONFIG)
+    # v1.2.1: gallra rollkopplingar som inte längre finns i ROLES.
+    if prune_stale_roles(cfg):
+        try:
+            save_config(cfg)
+        except OSError as exc:
+            log(f"VARNING: kunde inte skriva tillbaka städad config: {exc}")
     return cfg
+
+
+def prune_stale_roles(cfg) -> list:
+    """Ta bort topics-nycklar som inte finns i ROLES; returnera de borttagna.
+
+    v1.2.1: en roll som döpts om (fjv_energy_kwh -> fjv_energy_mwh) lämnade
+    annars kvar sin koppling i config.json för alltid. Den var OSYNLIG i
+    /setup (som renderas ur ROLES) men prenumererades på, loggades i stdout
+    och räknades i "N rollkopplingar" - och eftersom save_config skriver hela
+    diktet skrevs den tillbaka nästa gång regulatorn lärde något. En manuell
+    städning var alltså verkningslös; gallringen måste ske här vid inläsning.
+    """
+    topics = cfg.get("topics")
+    if not isinstance(topics, dict):
+        return []
+    stale = [k for k in topics if k not in ROLES]
+    for k in stale:
+        log(f"VARNING: okänd rollkoppling '{k}' = '{topics.pop(k)}' tas bort "
+            "(rollen finns inte längre i ROLES)")
+    return stale
 
 
 def save_config(cfg) -> None:
