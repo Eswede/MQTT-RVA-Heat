@@ -80,6 +80,39 @@ The cliff sits at +18…+20 °C, which independently confirms the hardcoded
 temperature the substation behaves as if it is summer and stops heating. The
 constant was set from a datasheet; it is now also measured.
 
+### The curve is bent, and the bend is the whole story
+
+The manual's diagram has two properties worth more than any fitted number: the
+curves are **not straight** (Siemens' own documentation says „reglerkurvan är lätt
+böjd”, which is why equivalent straight lines are published alongside), and
+they flatten towards cold outdoor temperatures.
+
+Two independent anchors:
+
+| Anchor | Source | Value |
+|---|---|---|
+| Curve `12,5` at outdoor −30 °C | the controller's manual | supply **≈ 70 °C** |
+| Curve `13` at faked outdoor ≈ 0 °C | measured here | supply **≈ 66 °C** |
+
+Thirty kelvin of outdoor temperature moves the supply setpoint by only ~4 K.
+That is not a clamp and not an artefact: **below roughly −2 °C the curve has
+almost no slope left**, and the plateau in the table above is the curve itself,
+not a maximum limitation. (The maximum *is* visible in the data, but it sits
+higher: supply never exceeded **80,8 °C** in 23 days, p98 at deep cold 79,3 —
+consistent with the factory supply setpoint limitation of 80 °C, not with 71.)
+
+Between ≈ 0 and +14 °C the curve is steep. The consequence for control is
+brutal and it is the single most important design constraint in this document:
+
+```
+useful authority of Inject  ≈  −2 … +18 °C
+fake it colder than −2  →  the supply setpoint barely moves
+```
+
+MRH must never plan on buying heat by injecting deep negative temperatures.
+Below the knee the only remaining lever is **time** — sitting at the top of the
+curve long enough — which is precisely what Ngenic's ramp fails to do.
+
 ## 3. The lever dies exactly when the house needs it
 
 Splitting by primary return reveals a hard saturation. With return **≥ 50 °C**:
@@ -189,10 +222,11 @@ modelled, so the two sources agree in size — not to 14 %.
    **is** a second, slow controller inside the RVA and the "fixed curve"
    assumption is wrong — it would also help explain why the measured slope
    sits 14 % above the programmed one. **Must be read off the unit.**
-3. **Supply setpoint limitation (rows 69/73, factory 80 °C)** — a plausible
-   explanation for the measured plateau around 71–73 °C, and for part of what
-   is described as a return ceiling. Read it before modelling the plateau as a
-   physical limit.
+3. **Supply setpoint limitation (rows 69/73, factory 80 °C)** — the data says
+   the limit is near **80 °C** (max observed 80,8; p98 at deep cold 79,3), i.e.
+   probably still at factory value. It is *not* what produces the ~71 °C
+   plateau; that is the bent curve. Worth confirming anyway, because it caps
+   the top of the range.
 
 ### No time program is visible in the data
 
