@@ -1941,3 +1941,43 @@ if __name__ == "__main__":
     print(f"\n{len(tests) - failed}/{len(tests)} OK")
     sys.exit(1 if failed else 0)
 
+
+
+def test_glass_fields_and_typography_v124():
+    """v1.2.4: falten ar glas (genomskinliga + backdrop-blur) och typsnittet
+    ar utvalt, inte bara system-ui."""
+    import re
+    decl = re.sub(r"/\*.*?\*/", "", app.CSS, flags=re.S).replace(" ", "")
+    # genomskinliga kort och falt
+    assert "backdrop-filter:blur(18px)" in decl
+    assert "background:var(--card)" in decl
+    assert "--card:rgba(" in decl
+    assert "input,select{background:rgba(" in decl
+    # typsnittet: en riktig stack, inte bara system-ui
+    assert '"Segoe UI Variable Text"' in app.CSS
+    assert '"Segoe UI"' in app.CSS
+    assert "ui-sans-serif" in app.CSS
+    # teckensnittsfargen ar en egen variabel, inte hardkodad vit
+    assert "--ink:" in decl and "color:var(--ink)" in decl
+
+
+def test_setup_roles_is_a_form_not_a_scrolling_table_v124():
+    """v1.2.4: rollkopplingarna stod i en tabell med white-space:nowrap, sa
+    topic-faltet hamnade utanfor skarmkanten och man maste dra sidledes for
+    att na det. Nu staplas raderna och faltbredden ar 100 procent."""
+    html = app.setup_get()
+    html = getattr(html, "content", None) or html.body
+    if isinstance(html, bytes):
+        html = html.decode()
+    assert 'table class="roles"' in html
+    # "sedda topics" renderas bara nar det finns rader - jamfor mallen
+    assert 'table class="wrap"' in app.SETUP_T
+    import re
+    raw = re.sub(r"/\*.*?\*/", "", app.CSS, flags=re.S)   # utan kommentarer
+    assert "table.roles{display:block;overflow:visible}" in raw
+    assert ("table.roles td{display:block;border:0;padding:0 0 7px;"
+            "white-space:normal}") in raw
+    assert "table.roles input{width:100%}" in raw
+    # pa telefon far ingenting tvingas till nowrap
+    assert ("@media(max-width:600px){" in raw and
+            "td,th{white-space:normal;overflow-wrap:anywhere}" in raw)

@@ -247,3 +247,30 @@ v0.25 (efter kodgranskning, punkt 1):
   `"Segoe UI"` maste sta ordagrant. Det gamla testet var gront medan
   CSS:en var oanvandbar.
 - `regulator.py` orord. I `app.py` fem rader kod (ett `Markup()`-omslag).
+
+## v1.2.4 (2026-12-11)
+- GLASFALT: korten och inmatningsfalten ar genomskinliga
+  (`rgba(28,31,38,.58)` respektive `rgba(255,255,255,.07)`) med
+  `backdrop-filter: blur(18px) saturate(140%)`, sa vinterbilden lyser igenom
+  men texten behaller kontrast. Blurren ar det som gor det lasbart - den
+  suddar motivet bakom texten i stallet for att morka det. Bottennav, chips
+  och hero foljer samma princip. `.warn`/`.ok` ar ocksa alfabaserade nu.
+- TYPSNITT: riktig stack i stallet for bara `system-ui` -
+  `ui-sans-serif, system-ui, -apple-system, "Segoe UI Variable Text",
+  "Segoe UI", Roboto, ...` - plus `-webkit-font-smoothing:antialiased`,
+  negativ teckenbredd pa rubriker och stora tal, `tabular-nums` pa varden.
+  Ny fargvariabel `--ink` (#f3f5fa) for texten, `--mut` for sekundart,
+  `--gold` (#f6c453) for accenter. Fokusring via `box-shadow` i stallet for
+  `outline`, sa den foljer rundade horn.
+- BUGGFIX: inställningssidan kravde sidledsscroll for att na topic-falten.
+  Orsaken: `td,th{white-space:nowrap}` + `table{display:block;
+  overflow-x:auto}` - rollkopplingarna ar ett FORMULAR men lag i en tabell,
+  sa faltcellen tvingades utanfor skarmkanten. Nu `table.roles`: staplade
+  rader (roll, hjalptext, falt), `width:100%` pa falten, `white-space:
+  normal`. Dessutom `table.wrap` for langa topic-namn, och under 600 px far
+  ingen cell `nowrap` alls.
+- `theme-color` och PWA-manifestets `background_color`/`theme_color` foljer
+  den nya bakgrunden (#0f1013) i stallet for #121212.
+- Test: `test_glass_fields_and_typography_v124` och
+  `test_setup_roles_is_a_form_not_a_scrolling_table_v124`.
+- `regulator.py` orord. Ingen route, ingen logik andrad.

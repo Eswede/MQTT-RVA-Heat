@@ -1397,11 +1397,23 @@ if hasattr(app, "middleware"):          # teststubben saknar middleware
 
 # v0.20: mobil-först, mörkt tema med guldaccent.
 CSS = """
-:root{--bg:#121212;--card:#2d2d2d;--line:#3f3f3f;--mut:#9e9e9e;--gold:#f5c518}
+:root{
+ --bg:#0f1013;
+ --card:rgba(28,31,38,.58);
+ --card-soft:rgba(255,255,255,.07);
+ --line:rgba(255,255,255,.15);
+ --mut:rgba(232,236,246,.64);
+ --gold:#f6c453;
+ --ink:#f3f5fa;
+}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);
-color:#fff;margin:0;color-scheme:dark;padding-bottom:calc(78px + env(safe-area-inset-bottom))}
+body{
+ font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+ background:var(--bg);color:var(--ink);margin:0;color-scheme:dark;
+ -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
+ letter-spacing:-.006em;
+ padding-bottom:calc(78px + env(safe-area-inset-bottom))}
 /* v1.2.2: vinterbild som SIDOBAKGRUND (inte sidhuvud). Eget fixed-lager i
    stallet for background-attachment:fixed - iOS behandlar "fixed" som
    "scroll", och da skulle bilden stranas ut over hela den scrollbara
@@ -1409,79 +1421,123 @@ color:#fff;margin:0;color-scheme:dark;padding-bottom:calc(78px + env(safe-area-i
    framfor kroppens egen farg (som annars propagerar till canvas). */
 body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
 background-image:
- linear-gradient(180deg,rgba(18,18,18,.55) 0%,rgba(18,18,18,.75) 45%,
-  rgba(18,18,18,.95) 100%),
+ linear-gradient(180deg,rgba(15,16,19,.58) 0%,rgba(15,16,19,.78) 45%,
+  rgba(15,16,19,.96) 100%),
  url("/static/bg-winter.jpg");
 background-position:center top,center top;background-size:cover,cover;
 background-repeat:no-repeat,no-repeat}
 header{display:flex;justify-content:space-between;align-items:center;gap:10px;
-max-width:1000px;margin:0 auto;padding:14px 16px 6px}
-header h1{font-size:1.05em;margin:0;letter-spacing:.12em;text-transform:uppercase;
-display:flex;align-items:center;gap:10px}
+max-width:1000px;margin:0 auto;padding:16px 16px 6px}
+header h1{font-size:1em;margin:0;letter-spacing:.16em;text-transform:uppercase;
+font-weight:700;color:var(--ink);display:flex;align-items:center;gap:10px}
 main{max-width:1000px;margin:0 auto;padding:8px 14px 34px}
-h2{font-size:.85em;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);
-margin:26px 4px 10px}
-.card{background:var(--card);border-radius:14px;padding:15px 17px;margin:8px 0;
+h2{font-size:.74em;letter-spacing:.16em;text-transform:uppercase;color:var(--mut);
+font-weight:600;margin:28px 4px 10px}
+/* v1.2.4: falten ar glas - genomskinliga med backdrop-blur, sa vinterbilden
+   lyser igenom men texten behaller kontrast. blurren ar det som gor det
+   lasbart: den suddar motivet bakom texten i stallet for att morka det. */
+.card{background:var(--card);border:1px solid rgba(255,255,255,.10);
+border-radius:16px;padding:15px 17px;margin:8px 0;
+box-shadow:0 10px 26px rgba(0,0,0,.26);
+-webkit-backdrop-filter:blur(18px) saturate(140%);
+backdrop-filter:blur(18px) saturate(140%);
 display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .card.col{display:block}
 .card.col label{margin:0 0 4px}
 .card.col .muted{display:block;margin:0 0 8px;font-size:.85em}
 .card.col input,.card.col select{margin:0}
-.big{font-size:1.9em;font-weight:700;font-variant-numeric:tabular-nums}
+.big{font-size:2em;font-weight:700;font-variant-numeric:tabular-nums;
+letter-spacing:-.02em;color:var(--ink)}
 .lbl{color:var(--mut);font-size:.95em}
 .muted{color:var(--mut)}
-.warn{background:#3a2525}.ok{background:#25392b}
-code{background:#1e1e1e;padding:1px 5px;border-radius:4px}
+.warn{background:rgba(150,48,44,.42);border-color:rgba(255,124,112,.30)}
+.ok{background:rgba(40,112,64,.42);border-color:rgba(122,222,154,.24)}
+code{background:rgba(255,255,255,.09);color:#e9edf6;padding:2px 6px;border-radius:6px;
+font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;font-size:.92em}
 a{color:var(--gold);text-decoration:none}
-.hero{position:relative;border-radius:18px;overflow:hidden;margin:6px 0 12px;
-background:#1a1a1a;min-height:200px}
+a:hover{text-decoration:underline}
+.hero{position:relative;border-radius:20px;overflow:hidden;margin:6px 0 12px;
+background:rgba(20,22,27,.5);min-height:200px;
+border:1px solid rgba(255,255,255,.08);
+-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
 .hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .hero .ov{position:absolute;inset:0;
-background:linear-gradient(180deg,rgba(8,8,8,.1) 30%,rgba(8,8,8,.82))}
+background:linear-gradient(180deg,rgba(8,9,12,.08) 28%,rgba(8,9,12,.86))}
 .hero .vals{position:relative;z-index:1;display:flex;flex-wrap:wrap;
 gap:6px 34px;padding:26px 22px 20px}
-.hero .v .t{font-size:.72em;letter-spacing:.14em;text-transform:uppercase;color:var(--mut)}
-.hero .v .n{font-size:2.7em;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums}
+.hero .v .t{font-size:.7em;letter-spacing:.16em;text-transform:uppercase;color:var(--mut);font-weight:600}
+.hero .v .n{font-size:2.7em;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums;
+letter-spacing:-.025em}
 .hero .v .n small{font-size:.33em;font-weight:500;color:var(--mut);letter-spacing:0}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 4px}
-.chip{background:var(--card);border-radius:999px;padding:7px 14px;font-size:.85em;color:#ddd}
-.chip.ok{background:#25392b}.chip.warn{background:#3a2525}
+.chip{background:var(--card-soft);border:1px solid rgba(255,255,255,.10);
+border-radius:999px;padding:7px 14px;font-size:.83em;color:#e9edf6;
+-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.chip.ok{background:rgba(40,112,64,.46);border-color:rgba(122,222,154,.24)}
+.chip.warn{background:rgba(150,48,44,.46);border-color:rgba(255,124,112,.28)}
 .dot{width:10px;height:10px;border-radius:50%;display:inline-block;background:var(--mut)}
 .dot.ok{background:#57c973}.dot.warn{background:#e05b4d}
 .setbtns{display:flex;gap:8px;width:100%}
 .setbtns form{flex:1}
-.setbtns button{width:100%;margin-top:0;font-size:1.3em;padding:15px 0;border-radius:12px}
-.setbtns button.cur{background:var(--gold);color:#141414}
+.setbtns button{width:100%;margin-top:0;font-size:1.25em;padding:15px 0;border-radius:14px}
+.setbtns button.cur{background:var(--gold);color:#17181c}
 form{display:inline}
-label{display:block;margin:12px 0 4px;font-size:.9em;color:var(--mut)}
-input,select{background:#1e1e1e;color:#fff;border:1px solid var(--line);
-border-radius:10px;padding:11px 12px;width:100%;font-size:16px}
-input:focus,select:focus{outline:2px solid var(--gold);outline-offset:-1px}
-button{background:var(--gold);color:#141414;border:none;border-radius:10px;
-padding:11px 18px;font-size:1em;font-weight:600;margin-top:10px;cursor:pointer}
-button.ghost{background:transparent;color:#fff;border:1px solid var(--line)}
+label{display:block;margin:14px 0 6px;font-size:.86em;color:var(--mut);
+letter-spacing:.02em;font-weight:500}
+input,select{background:rgba(255,255,255,.07);color:var(--ink);
+border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:12px 14px;
+width:100%;max-width:100%;font-size:16px;font-family:inherit;
+transition:border-color .16s ease,box-shadow .16s ease,background .16s ease}
+input:focus,select:focus{outline:none;border-color:var(--gold);
+background:rgba(255,255,255,.11);box-shadow:0 0 0 3px rgba(246,196,83,.22)}
+button{background:var(--gold);color:#17181c;border:none;border-radius:12px;
+padding:12px 20px;font-family:inherit;font-size:1em;font-weight:650;letter-spacing:-.01em;
+margin-top:10px;cursor:pointer;transition:filter .16s ease,transform .06s ease}
+button:hover{filter:brightness(1.06)}
+button:active{transform:translateY(1px)}
+button.ghost{background:rgba(255,255,255,.06);color:var(--ink);border:1px solid var(--line)}
 table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}
-td,th{padding:8px 10px;border-bottom:1px solid #262626;text-align:left;vertical-align:top;white-space:nowrap}
-th{color:var(--mut);font-weight:600;font-size:.85em;text-transform:uppercase;letter-spacing:.06em}
-nav.bottom{position:fixed;left:0;right:0;bottom:0;z-index:20;background:#1a1a1a;
-border-top:1px solid #262626;display:flex;justify-content:space-around;
+td,th{padding:9px 10px;border-bottom:1px solid rgba(255,255,255,.08);
+text-align:left;vertical-align:top;white-space:nowrap}
+th{color:var(--mut);font-weight:600;font-size:.76em;text-transform:uppercase;
+letter-spacing:.1em}
+/* v1.2.4: rollkopplingarna ar ett FORMULAR, inte en tabell. Med
+   white-space:nowrap tvingades topic-faltet utanfor skarmkanten och man
+   maste dra sidledes for att na det. Stapla i stallet: roll, hjalptext,
+   falt - full bredd, ingen horisontell scroll. */
+table.roles{display:block;overflow:visible}
+table.roles tr{display:block;padding:13px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+table.roles tr:first-child{display:none}
+table.roles td{display:block;border:0;padding:0 0 7px;white-space:normal}
+table.roles td:last-child{padding-bottom:0}
+table.roles input{width:100%}
+table.wrap td,table.wrap th{white-space:normal;overflow-wrap:anywhere}
+nav.bottom{position:fixed;left:0;right:0;bottom:0;z-index:20;
+background:rgba(15,16,19,.72);border-top:1px solid rgba(255,255,255,.09);
+-webkit-backdrop-filter:blur(20px) saturate(140%);
+backdrop-filter:blur(20px) saturate(140%);
+display:flex;justify-content:space-around;
 padding:6px 0 calc(7px + env(safe-area-inset-bottom))}
 nav.bottom a{display:flex;flex-direction:column;align-items:center;gap:3px;
 color:var(--mut);font-size:.68em;letter-spacing:.03em;padding:6px 12px;border-radius:12px}
 nav.bottom a.act{color:var(--gold)}
 nav.bottom svg{width:23px;height:23px}
+@media(max-width:600px){
+ /* passage i sidled ar alltid ett fel pa en telefon */
+ td,th{white-space:normal;overflow-wrap:anywhere}
+}
 @media(min-width:820px){
  body{padding-bottom:0}
  nav.bottom{position:static;border-top:0;background:transparent;
-  justify-content:flex-start;gap:4px;max-width:1000px;margin:0 auto;padding:6px 16px}
+  justify-content:flex-start;gap:4px;max-width:1000px;margin:0 auto;padding:6px 16px;
+  -webkit-backdrop-filter:none;backdrop-filter:none}
  nav.bottom a{flex-direction:row;gap:8px;font-size:.85em}
  main,header{padding-left:16px;padding-right:16px}
 }
 """
-
 BASE_T = """<!doctype html><html lang="sv"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#121212">
+<meta name="theme-color" content="#0f1013">
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="icon" href="/static/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
@@ -1590,7 +1646,7 @@ gårdsprognos (microklimat, höjd över havet).</p>
 <label>Longitud</label><input name="lon" value="{{cfg['location']['lon']}}">
 
 <h2>MQTT-topics att prenumerera på</h2>
-<table><tr><th>Roll</th><th>Topic-filter</th></tr>
+<table class="roles"><tr><th>Roll</th><th>Topic-filter</th></tr>
 {% for role, hint in roles.items() %}<tr>
 <td>{{role}}<div class="muted">{{hint}}</div></td>
 <td><input name="topic_{{role}}" value="{{cfg['topics'][role]}}"
@@ -1601,7 +1657,7 @@ gårdsprognos (microklimat, höjd över havet).</p>
 <div class="card"><span>Sedda topics (senaste timmen, minnestabellen)</span>
 <span class="big">{{ n_seen }}</span></div>
 {% if seen_rows %}
-<table><tr><th>Senast sedd topic</th><th>Värde</th></tr>
+<table class="wrap"><tr><th>Senast sedd topic</th><th>Värde</th></tr>
 {% for r in seen_rows %}<tr>
 <td>{{r.topic}}<div class="muted">{{r.age}}</div></td>
 <td class="muted">{{r.payload}}</td></tr>{% endfor %}
