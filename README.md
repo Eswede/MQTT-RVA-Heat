@@ -21,6 +21,7 @@ ESP32-injektorn: se [firmware/README.md](firmware/README.md) och [kicad/README.m
 | Ämne | Länk |
 |---|---|
 | Hur det fungerar | [docs/How-it-works.md](docs/How-it-works.md) |
+| Anläggningsmodellen (mätt) | [docs/Plant-model.md](docs/Plant-model.md) |
 | Hårdvara / KiCad / layout | [kicad/README.md](kicad/README.md), [kicad/LAYOUT-70x90.md](kicad/LAYOUT-70x90.md) |
 | Firmware (ESP32) | [firmware/README.md](firmware/README.md) |
 | MQTT-kontrakt + ESP32-regler | [docs/MQTT-contract.md](docs/MQTT-contract.md) |
