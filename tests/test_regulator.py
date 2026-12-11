@@ -2003,3 +2003,30 @@ def test_topics_list_does_not_need_sideways_scroll_v124():
     assert "table.topics td:last-child form{display:flex" in raw
     # desktop: tillbaka till tabell
     assert "table.topics{display:table;overflow:visible}" in raw
+
+
+def test_header_is_a_centered_glass_bar_v125():
+    """v1.2.5: sidhuvudet lag direkt på bilden utan bakgrund och såg
+    ocentrerat ut. Nu är det en egen glasbar: centrerad, klibbande, med
+    samma genomskinlighet som korten."""
+    import re
+    raw = re.sub(r"/\*.*?\*/", "", app.CSS, flags=re.S)
+    assert "position:sticky" in raw
+    assert "background:rgba(15,16,19,.55)" in raw
+    assert "backdrop-filter:blur(18px) saturate(140%)" in raw
+    block = raw[raw.index("header{"):raw.index("header h1{")]
+    assert "justify-content:center" in block
+    assert "max-width:1000px" not in block      # inte längre en smal kolumn
+    h1 = raw[raw.index("header h1{"):raw.index("main{")]
+    assert "justify-content:center" in h1
+
+
+def test_buttons_are_glass_not_solid_gold_v125():
+    """v1.2.5: varje knapp var guld. Nu är guld en accent som bara betyder
+    något: valt läge (.cur) och .primary."""
+    import re
+    raw = re.sub(r"/\*.*?\*/", "", app.CSS, flags=re.S)
+    assert "button{background:rgba(255,255,255,.10)" in raw
+    assert "button.primary,.setbtns button.cur{background:var(--gold)" in raw
+    # den gamla solida gula knappen finns inte kvar
+    assert "button{background:var(--gold)" not in raw
