@@ -22,6 +22,9 @@
 | `mqtt-rva-heat/room/temp_c` | float, retain | Raw indoor temp from the configured indoor role |
 | `mqtt-rva-heat/room/ar_c` | float, retain | Regulator's filtered room temp (30-min mean) |
 | `mqtt-rva-heat/room/bor_c` | float, retain | The setpoint the regulator aims at |
+| `mqtt-rva-heat/sec/fram_c` | float, retain | **Secondary** supply temperature (house loop, RVA → radiators). Fed by the sensor owner, not by MRH — see [Secondary side](#secondary-side-v12) |
+| `mqtt-rva-heat/sec/retur_c` | float, retain | **Secondary** return temperature (radiators → RVA) |
+| `mqtt-rva-heat/sec/delta_k` | float, retain | `fram_c − retur_c` in K. Derived by MRH every cycle while both inputs are fresh |
 | `mqtt-rva-heat/next_target/json` | JSON, retain | The active eco schedule: `{"target_c": 23.0, "at": "05:30", "eta_s": 4500, "deadline_iso": "..."}`; empty payload = no schedule |
 | `mqtt-rva-heat/inject/json` | JSON, retain, QoS 1, every cycle (v0.24) | **The ESP32 contract**: `{"temp_c": 4.25, "influence_c": -1.0, "mode": "active", "ts": 1796400000, "seq": 812, "valid_s": 180}`. `temp_c: null` = do not drive (no outdoor temperature, or publishing off) |
 
@@ -54,6 +57,67 @@ Subscribable roles (configured in the UI): outdoor temperature, indoor
 temperature, heating supply/return (T1/T2), district heating flow (l/h), power
 (kW), tap water flow (m3/h). Any role left empty simply stays unlogged, and if
 the outdoor temperature topic is empty, Open-Meteo's current temperature is used.
+
+### Secondary side (v1.2)
+
+Two different sides of the plant, do not mix them up:
+
+| Side | Roles | What it is |
+|---|---|---|
+| Primary | `t1_c`, `t2_c`, `fjv_*` | The district heating network, read by the Kamstrup meter |
+| Secondary | `sec_fram_c`, `sec_retur_c` | The house's own loop: what the RVA substation sends to the radiators |
+
+Secondary supply/return is the pair that reveals whether the radiators can
+actually *deliver* the power: at constant supply temperature the emitted power
+falls as the return temperature rises. That is the measurement behind "the
+house has a power ceiling", so it is worth logging before the control work
+continues.
+
+**The topics are producer-agnostic.** MRH never invents these values; exactly
+one producer publishes them, and the producer may be swapped without touching
+MRH:
+
+```text
+today   Zigbee/Home Assistant  → mqtt-rva-heat/sec/fram_c
+tomorrow ESP32 + DS18B20       → mqtt-rva-heat/sec/fram_c   (same topic)
+```
+
+Two ways to connect a sensor whose own topic is something else:
+
+1. **Bind it in `/setup`** — set the role's topic to the sensor topic
+   (`zigbee2mqtt/panna|temperature`). MRH subscribes there, uses the value and
+   *mirrors it forward* to `mqtt-rva-heat/sec/fram_c`, but only when a **new**
+   value arrives. A blind repeat every cycle would keep a dead value looking
+   alive forever. If the role already points at the contract topic, nothing is
+   mirrored (MRH must never publish to a topic it subscribes to — its own echo
+   would defeat the silence detection).
+2. **Publish the contract topic yourself** from an HA automation or template.
+
+```yaml
+# Home Assistant: mirror a Zigbee sensor to the MRH contract (option 2)
+- alias: "MRH sekundar fram"
+  trigger:
+    - platform: state
+      entity_id: sensor.panna_framledning
+  action:
+    - service: mqtt.publish
+      data:
+        topic: "mqtt-rva-heat/sec/fram_c"
+        payload: "{{ states('sensor.panna_framledning') }}"
+        retain: true
+```
+
+**Freshness contract.** Discovery sets `expire_after = plant.expire_after_s`
+(default 1800 s) on all three entities, so HA shows *unavailable* instead of a
+frozen number. The window is intentionally longer than the 180 s used for
+`inject`/`influence`: a battery sensor reports sparsely on purpose and can be
+silent for many minutes without being broken. A value older than the same
+window is not written to SQLite either (`sample_max_age`), and `sec/delta_k`
+stops being published as soon as one of its two inputs goes stale.
+
+**Observation only.** These roles are not inputs to `compute_inject()` or
+`auto_regulate()`. They are logged to `/data/samples.db` and exposed to Home
+Assistant; the regulator is unchanged.
 
 
 ---

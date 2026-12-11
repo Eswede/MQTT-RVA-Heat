@@ -21,6 +21,9 @@ MQTT-kontrakt:
   mqtt-rva-heat/koldfaktor/c      retain         köldfaktorn just nu (beräknas: ingen API har den)
   mqtt-rva-heat/forecast/koldfaktor_c retain     köldfaktorn på prognoshorisonten
   mqtt-rva-heat/weather/now       retain, JSON   aktuellt väder + koldfaktorserien + prognos
+  mqtt-rva-heat/sec/fram_c        retain, QoS1   sekundär framledning (MATAS av givaren, ej av oss)
+  mqtt-rva-heat/sec/retur_c       retain, QoS1   sekundär returledning (samma)
+  mqtt-rva-heat/sec/delta_k       retain, QoS1   fram - retur (härleds här; observation, ej reglering)
 
 Säkerhet: "shadow" är default. Mode "active" är bara en markering för
 ESP32-sidan; själva watchdog-logiken (heartbeat-timeout -> digipot till fast
@@ -109,6 +112,12 @@ ROLES = {
     "fjv_volume_m3":     "Fjärrvärme-volym, ACKUMULERAD räknare (m3; Kamstrup 'volume')",
     "fjv_tempdiff_k":    "Kamstrup tempDiff (mätarens egna delta-T, K)",
     "kamin_on":          "Kamin på/av (1/0) - valfri händellogg, filtrerar marsregressionen",
+    # v1.2: sekundärsidan = husets EGEN krets (RVA -> radiatorerna). Primärsidan
+    # är fjärrvärmenätet (t1_c/t2_c från Kamstrup). Två givare matas in på
+    # mqtt-rva-heat/sec/... - idag från HA/Zigbee, i morgon från ESP32:ns
+    # DS18B20. BARA observation: ingen av rollerna är ett regleringsingång.
+    "sec_fram_c":        "Sekundär framledning (RVA -> radiatorerna; husets egen krets, EJ primär T1)",
+    "sec_retur_c":       "Sekundär returledning (radiatorerna -> RVA; EJ primär T2)",
 }
 
 DEFAULT_CONFIG = {
@@ -119,7 +128,13 @@ DEFAULT_CONFIG = {
              "explorer_window_s": 86400},  # v0.26 (#8): topics äldre än så gallras; 0 = behåll alla
     "location": {"lat": 60.4858, "lon": 15.4342, "tz": "Europe/Stockholm",
                  "place": "Borlänge (default)"},
-    "topics": {role: "" for role in ROLES},
+    # v1.2: sekundärsidans två roller pekar redan från start på vårt EGET
+    # kontrakt (mqtt-rva-heat/sec/...). Samma topic i dag (Zigbee/HA som
+    # producent) och i morgon (ESP32:ns DS18B20) - bara producenten byts,
+    # ingen ommappning i efterhand.
+    "topics": {**{role: "" for role in ROLES},
+               "sec_fram_c": "mqtt-rva-heat/sec/fram_c",
+               "sec_retur_c": "mqtt-rva-heat/sec/retur_c"},
     "injector": {
         "mode": "shadow",        # shadow = publicera men styrning är avstängd
         "offset_c": 0.0,         # konstant Påverkan (positiv = energibesparing)
@@ -133,6 +148,11 @@ DEFAULT_CONFIG = {
     "weather": {"poll_interval_s": 1800, "max_age_s": 3600},
     "logging": {"retention_days": 400},   # gallring av samples.db (0 = av)
     "publish": {"inject": "on", "discovery": "on"},
+    # v1.2: sekundärsidans givare är observation. expire_after styr hur länge
+    # HA visar ett värde innan entiteten blir "unavailable". Längre än inject-
+    # kontraktets 3 x CYCLE_S = 180 s: en batterigivare (Zigbee) rapporterar
+    # medvetet glest och kan vara tyst i många minuter utan att vara trasig.
+    "plant": {"expire_after_s": 1800},
     "auto": {
         "enabled": "off",        # självlärande rumsreglering (är/bör)
         "setpoint_c": 21.0,      # Bör-värde: mål-rumstemperatur
@@ -285,6 +305,7 @@ _state = {
     "last_learn": 0,      # regulatorn: senaste lärtillfället (bands-minnet)
     "last_reg": None,     # senaste reglersvar (dashboarden)
     "last_prune": 0,      # senaste gallringen av samples.db
+    "sec_mirror": {},     # v1.2: roll -> sample-ts vi senast speglade till sec/...
     "boot_ts": time.time(),
 }
 
@@ -430,7 +451,8 @@ def parse_value(payload: bytes, key: str = None):
     return None
 
 
-def discovery_cfg(unique_id, name, state_topic, uom, device_class=None):
+def discovery_cfg(unique_id, name, state_topic, uom, device_class=None,
+                  expire_after=None):
     cfg = {
         "name": name, "unique_id": unique_id, "object_id": unique_id,
         "state_topic": state_topic,
@@ -440,7 +462,25 @@ def discovery_cfg(unique_id, name, state_topic, uom, device_class=None):
     }
     if device_class:
         cfg["device_class"] = device_class
+    if expire_after:
+        cfg["expire_after"] = int(expire_after)
     return json.dumps(cfg)
+
+
+# v1.1: Inject/Influence publiceras bara när publish.inject = "on"
+# (control_loop). Stängs publiceringen av ligger deras retained-meddelanden
+# kvar och HA visar ett fruset värde som ser levande ut - det var sista
+# siffran före avstängningen. expire_after gör entiteten "unavailable" i
+# stället, med SAMMA 3 x CYCLE_S som ESP32:ns valid_s i inject_payload och
+# dess vakthund i firmware. Ett kontrakt, tre konsumenter.
+# v1.2: sekundärsidans värden är observation med en producent som kan tystna
+# (batterigivare i dag, ESP32:ns DS18B20 i morgon). De får samma behandling:
+# expire_after => HA visar "unavailable" i stället för ett fruset värde som
+# ser levande ut. Tiden är plant.expire_after_s (default 30 min), inte 180 s,
+# eftersom givaren rapporterar glest med flit.
+_SEC_EXPIRE_UIDS = ("mqtt_rva_heat_sec_fram_c", "mqtt_rva_heat_sec_retur_c",
+                    "mqtt_rva_heat_sec_delta_k")
+_EXPIRE_UIDS = ("mqtt_rva_heat_inject_temp_c", "mqtt_rva_heat_influence_c")
 
 
 def publish_discovery(client):
@@ -481,6 +521,16 @@ def publish_discovery(client):
          T("room/bor_c"), "°C", "temperature"),
         ("mqtt_rva_heat_next_target_c", "Nästa mål",
          T("next_target/json"), "°C", None),
+        # v1.2: sekundärsidan (husets egen krets). Fram/retur matas in av
+        # givaren (HA/Zigbee i dag, ESP32:ns DS18B20 i morgon); ΔT härleds.
+        ("mqtt_rva_heat_sec_fram_c", "Sekundär framledning",
+         T("sec/fram_c"), "°C", "temperature"),
+        ("mqtt_rva_heat_sec_retur_c", "Sekundär returledning",
+         T("sec/retur_c"), "°C", "temperature"),
+        # ΔT är en differens, inte en temperatur: enhet K och ingen
+        # device_class, så HA inte enhetsomvandlar skillnaden.
+        ("mqtt_rva_heat_sec_delta_k", "Sekundärt ΔT (fram − retur)",
+         T("sec/delta_k"), "K", None),
     ]
     for uid, name, topic, uom, dc in items:
         cfg = json.loads(discovery_cfg(uid, name, topic, uom, dc))
@@ -488,6 +538,10 @@ def publish_discovery(client):
             # v0.23: payloaden är JSON => plocka målet + allt som attribut
             cfg["value_template"] = "{{ value_json.target_c }}"
             cfg["json_attributes_topic"] = topic
+        if uid in _EXPIRE_UIDS:
+            cfg["expire_after"] = 3 * CYCLE_S   # = ESP32:ns valid_s
+        if uid in _SEC_EXPIRE_UIDS:
+            cfg["expire_after"] = sec_expire_s()
         if uom is None:  # mode: bara en etikett, ingen enhet
             cfg.pop("unit_of_measurement")
             cfg.pop("state_class", None)
@@ -846,12 +900,94 @@ def weather_loop():
 # Injektionshjärnan
 # --------------------------------------------------------------------------
 
-def get_sample(role):
+def get_sample(role, max_age_s=3600):
     with _lock:
         s = _state["samples"].get(role)
-    if s and time.time() - s["ts"] < 3600:
+    if s and time.time() - s["ts"] < max_age_s:
         return s["value"]
     return None
+
+
+# --------------------------------------------------------------------------
+# v1.2: sekundärsidan (husets egen krets, RVA -> radiatorerna)
+# --------------------------------------------------------------------------
+# Primärsidan är fjärrvärmenätet (t1_c/t2_c från Kamstrup-mätaren). Sekundär-
+# sidan är det vatten RVA skickar ut i radiatorerna - det är DEN temperaturen
+# som avslöjar om radiatorerna orkar avge effekten (returen stiger => systemet
+# går i mättnad). Två givare behövs: fram och retur.
+#
+# Givarna finns ännu inte på ESP32:n. Fram till dess matas de in på valfri
+# topic (Zigbee2MQTT/HA) och speglas hit till vårt EGET kontrakt:
+#     mqtt-rva-heat/sec/fram_c    sekundär framledning, °C
+#     mqtt-rva-heat/sec/retur_c   sekundär returledning, °C
+#     mqtt-rva-heat/sec/delta_k   fram - retur, K (HÄRLEDS här, aldrig matad)
+# Samma topics i dag och i morgon: när ESP32:n får sina DS18B20 pekar rollerna
+# om till den i stället, och HA-entiteterna/loggen är oförändrade.
+#
+# Viktigt: de här rollerna är OBSERVATION. De går inte in i compute_inject/
+# auto_regulate - regulatorn är orörd.
+_SEC_ROLES = {"sec_fram_c": "sec/fram_c", "sec_retur_c": "sec/retur_c"}
+
+
+def sec_expire_s() -> int:
+    """Hur länge ett sekundärvärde får vara tyst innan det räknas som dött.
+
+    Längre än inject-kontraktets 3 x CYCLE_S = 180 s: en batterigivare
+    (Zigbee) rapporterar medvetet glest och kan vara tyst i många minuter utan
+    att vara trasig - 180 s skulle fladdra mellan värde och "unavailable".
+    """
+    try:
+        return max(60, int(CONFIG["plant"].get("expire_after_s") or 1800))
+    except (KeyError, TypeError, ValueError):
+        return 1800
+
+
+def sample_max_age(role: str) -> int:
+    """Max ålder på ett rollvärde innan det inte längre får loggas."""
+    return sec_expire_s() if role in _SEC_ROLES else 3600
+
+
+def role_topic(role: str) -> str:
+    """Topic-delen av en rollkoppling ('topic|jsonnyckel' -> 'topic')."""
+    return (CONFIG["topics"].get(role) or "").partition("|")[0].strip()
+
+
+def publish_secondary(client) -> dict:
+    """Sekundärsidan ut på MQTT. Returnerar värden för SQLite-loggen.
+
+    - Källan speglas till vårt eget kontrakt sec/... men BARA när ett NYTT
+      värde anlänt. En tyst upprepning varje cykel skulle göra ett dött värde
+      evigt "färskt" - exakt den fällan expire_after är till för att täppa.
+    - Pekar rollen redan på kontraktet (ESP32:ns DS18B20 kommer att göra det)
+      speglas ingenting: då är producenten redan rätt och en spegel skulle
+      skriva till en topic vi själva prenumererar på.
+    - ΔT publiceras bara när BÅDA givarna är färska.
+    """
+    now = time.time()
+    exp = sec_expire_s()
+    vals = {}
+    out = {}
+    for role, suffix in _SEC_ROLES.items():
+        with _lock:
+            rec = dict(_state["samples"].get(role) or {})
+        if not rec or now - rec["ts"] >= exp:
+            out[role] = None          # död givare: logga inget, HA får timeout
+            continue
+        vals[role] = float(rec["value"])
+        out[role] = vals[role]
+        if role_topic(role) == T(suffix):
+            continue                  # redan på kontraktet, inget att spegla
+        with _lock:
+            if _state["sec_mirror"].get(role) == rec["ts"]:
+                continue              # samma värde: spegla inte om
+            _state["sec_mirror"][role] = rec["ts"]
+        client.publish(T(suffix), round(vals[role], 2), retain=True, qos=1)
+    fram, retur = vals.get("sec_fram_c"), vals.get("sec_retur_c")
+    if fram is not None and retur is not None:
+        delta = round(fram - retur, 2)
+        client.publish(T("sec/delta_k"), delta, retain=True, qos=1)
+        out["sec_delta_k"] = delta
+    return out
 
 
 def log_energy_hour():
@@ -1139,6 +1275,9 @@ def control_loop():
                                retain=True, qos=1)
 
             batch = {}   # v0.24: cykelns mätvärden, EN commit i slutet
+            # v1.2: sekundärsidan (husets egen krets) - observation, aldrig ett
+            # regleringsingång. Speglar källan till sec/... och härleder ΔT.
+            batch.update(publish_secondary(client))
             if inject_c is not None and reg is not None:
                 inject_c, influence_c = apply_regulation(
                     inject_c, reg, ute_now, p)
@@ -1178,7 +1317,7 @@ def control_loop():
                 time.time(), seq, publish_on)), retain=True, qos=1)
             client.publish(T("heartbeat"), "online", retain=True, qos=1)
             for role in ROLES:
-                val = get_sample(role)
+                val = get_sample(role, sample_max_age(role))
                 if val is not None:
                     batch[role] = val
             log_samples(batch)
