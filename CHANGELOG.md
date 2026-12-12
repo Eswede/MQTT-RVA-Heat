@@ -312,3 +312,22 @@ v0.25 (efter kodgranskning, punkt 1):
   MQTT-referensen och ett ratt/fel-exempel for HA-automationen.
 - Test: `test_retained_replay_is_not_a_measurement_v126`.
 - `regulator.py` orord. Ingen route andrad.
+
+## v1.2.7 (2026-12-12)
+- HERO anvander var egen vinterbild i stallet for den separata
+  vektorillustrationen (`static/hero.svg` anvands inte langre i markup).
+  Bilden ar narmare beskuren (`scale(1.22)`), mjukt oskarp (`blur(1.6px)`) och
+  nedtonad (`brightness(.72)`) sa den inte konkurrerar med siffrorna, och
+  overlayen ar en radial gradient (0,10 / 0,45 / 0,86) som morknar mot
+  kanterna. Mittstoppet sanks fran 0,55 till 0,45: overlayen, inte brightness,
+  var det som gjorde panelen nästan svart - snon hamnade pa ~66/255.
+- INNE/UTE star centrerade i tva lika stora halvor (`flex:1 1 0`) med en tunn
+  delare mellan, i stallet for att hanga i vansterkanten. Panelen ar 176 px
+  hog i stallet for 200, sa den inte tar hela forsta skarmen.
+- `static/sw.js`: offline-tillgangarna byter `hero.svg` mot `bg-winter.jpg`,
+  CACHE bumpad till v29 sa gamla cachade skal inte ligger kvar.
+- Test: `test_hero_uses_own_photo_centered_v127`, plus uppdaterade
+  `test_webapp_dashboard_mobile_v020` och de tva bakgrundstesterna (bilden ar
+  nu bade sidobakgrund i CSS och hero-bild pa Hem - pa alla andra sidor bara
+  CSS).
+- `regulator.py` orord.

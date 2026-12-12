@@ -1170,13 +1170,18 @@ def test_webapp_winter_background_v122():
         assert 'url("/static/bg-winter.jpg")' in style, active
         assert 'content:""' in style, active
         assert "body::before" in style, active
+        # skalet (BASE_T) ar sidobakgrund, aldrig en <img>.
+        # Hero-bilden pa Hem ar innehall och kontrolleras i
+        # dashboard-testet i stallet.
         assert '<img src="/static/bg-winter.jpg"' not in html, active
 
 
 def test_webapp_dashboard_mobile_v020():
     app.CONFIG["mqtt"]["host"] = "broker.test"
     html = app.dashboard().content
-    assert "/static/hero.svg" in html                     # hero-bakgrund
+    # v1.2.7: hero anvander var egen vinterbild, inte vektorillustrationen
+    assert '<img src="/static/bg-winter.jpg"' in html
+    assert "/static/hero.svg" not in html
     assert 'id="v-ar"' in html and 'id="v-ute"' in html   # live-hooks
     assert "Innegivare" in html and "Utomhus" in html
     assert "/static/app.js" in html                       # tyst pollning
@@ -2064,3 +2069,32 @@ def test_retained_replay_is_not_a_measurement_v126():
             app._topic_to_role.pop(topic, None)
             app._state["samples"].pop("sec_fram_c", None)
             app._retained_warned.clear()
+
+
+def test_hero_uses_own_photo_centered_v127():
+    """v1.2.7: hero använder vår egen vinterbild — beskuren, mjukt oskarp och
+    nedtonad — och inne/ute står centrerade i två lika stora halvor med en
+    tunn delare. Innan låg värdena i vänsterkanten på en separat
+    vektorillustration."""
+    import re
+    app.CONFIG["mqtt"]["host"] = "broker.test"
+    html = app.dashboard().content
+    if isinstance(html, bytes):
+        html = html.decode()
+    assert '<img src="/static/bg-winter.jpg" alt="Vinterlandskap">' in html
+    assert "/static/hero.svg" not in html
+    raw = re.sub(r"/\*.*?\*/", "", app.CSS, flags=re.S)
+    # centrerat och symmetriskt
+    assert ".hero{position:relative;border-radius:20px;overflow:hidden;margin:6px 0 12px;" in raw
+    assert "display:flex;align-items:center;justify-content:center;" in raw
+    assert (".hero .vals{position:relative;z-index:1;display:flex;align-items:stretch;\n"
+            "justify-content:center;width:100%;padding:22px 12px}") in raw
+    assert ".hero .v{flex:1 1 0;min-width:0;" in raw
+    assert ".hero .v + .v{border-left:1px solid rgba(255,255,255,.16)}" in raw
+    # vår bild, beskuren och nedtonad - inte en ljus illustration
+    assert "object-fit:cover;\ntransform:scale(1.22);" in raw
+    assert "filter:blur(1.6px)" in raw
+    # overlayens mittstopp: 0,45 ar det som ger bilden luft utan att
+    # vit 2,5 em-text tappar kontrast (se PR-kommentaren)
+    assert "rgba(15,16,19,.45) 58%" in raw
+    assert "brightness(.72)" in raw
