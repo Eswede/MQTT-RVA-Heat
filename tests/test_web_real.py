@@ -108,10 +108,12 @@ def test_winter_background_is_background_not_header(client):
     maste kontrolleras - annars gar testet igenom av bara farten.
     """
     variants = ('"/static/bg-winter.jpg"', "&#34;/static/bg-winter.jpg&#34;")
+    # v1.2.7: bilden ar ocksa hero pa Hem - dar ar den en innehallsbild, inte
+    # en sidobakgrund. Pa alla andra sidor ska den bara finnas i CSS:en.
     for p in ["/", "/setup", "/tuning"]:
         html = client.get(p).text
-        for v in variants:
-            assert ("<img src=" + v) not in html, (p, v)
+        found = any(("<img src=" + v) in html for v in variants)
+        assert found == (p == "/"), p
         assert "/static/bg-winter.jpg" in html, p
     assert "body::before" in client.get("/").text
 

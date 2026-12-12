@@ -1486,18 +1486,28 @@ code{background:rgba(255,255,255,.09);color:#e9edf6;padding:2px 6px;border-radiu
 font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;font-size:.92em}
 a{color:var(--gold);text-decoration:none}
 a:hover{text-decoration:underline}
+/* v1.2.7: hero anvander VAR egen vinterbild - narmare beskuren, latt
+   oskarp och nedtonad - i stallet for en separat vektorillustration.
+   Inne/ute star centrerade i tva lika stora halvor med en tunn delare, sa
+   panelen blir symmetrisk i stallet for att hanga i vansterkanten. */
 .hero{position:relative;border-radius:20px;overflow:hidden;margin:6px 0 12px;
-background:rgba(20,22,27,.5);min-height:200px;
-border:1px solid rgba(255,255,255,.08);
+min-height:176px;display:flex;align-items:center;justify-content:center;
+border:1px solid rgba(255,255,255,.10);background:rgba(20,22,27,.45);
 -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
-.hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
+transform:scale(1.14);filter:blur(1.6px) saturate(1.05) brightness(.6)}
 .hero .ov{position:absolute;inset:0;
-background:linear-gradient(180deg,rgba(8,9,12,.08) 28%,rgba(8,9,12,.86))}
-.hero .vals{position:relative;z-index:1;display:flex;flex-wrap:wrap;
-gap:6px 34px;padding:26px 22px 20px}
-.hero .v .t{font-size:.7em;letter-spacing:.16em;text-transform:uppercase;color:var(--mut);font-weight:600}
-.hero .v .n{font-size:2.7em;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums;
-letter-spacing:-.025em}
+background:radial-gradient(120% 90% at 50% 0%,rgba(15,16,19,.10) 0%,
+ rgba(15,16,19,.55) 58%,rgba(15,16,19,.86) 100%)}
+.hero .vals{position:relative;z-index:1;display:flex;align-items:stretch;
+justify-content:center;width:100%;padding:22px 12px}
+.hero .v{flex:1 1 0;min-width:0;display:flex;flex-direction:column;
+align-items:center;justify-content:center;gap:3px;text-align:center}
+.hero .v + .v{border-left:1px solid rgba(255,255,255,.16)}
+.hero .v .t{font-size:.68em;letter-spacing:.16em;text-transform:uppercase;
+color:var(--mut);font-weight:600}
+.hero .v .n{font-size:2.5em;font-weight:700;line-height:1.05;
+font-variant-numeric:tabular-nums;letter-spacing:-.025em;color:var(--ink)}
 .hero .v .n small{font-size:.33em;font-weight:500;color:var(--mut);letter-spacing:0}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 4px}
 .chip{background:var(--card-soft);border:1px solid rgba(255,255,255,.10);
@@ -1637,7 +1647,7 @@ title="MQTT {{ 'ansluten' if mqtt_ok else 'nere' }}"></span></h1></header>
 
 DASH_T = """
 <div class="hero">
- <img src="/static/hero.svg" alt="">
+ <img src="/static/bg-winter.jpg" alt="Vinterlandskap">
  <div class="ov"></div>
  <div class="vals">
   <div class="v"><span class="t">Innegivare</span>
