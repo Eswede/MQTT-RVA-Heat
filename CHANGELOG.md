@@ -316,9 +316,11 @@ v0.25 (efter kodgranskning, punkt 1):
 ## v1.2.7 (2026-12-12)
 - HERO anvander var egen vinterbild i stallet for den separata
   vektorillustrationen (`static/hero.svg` anvands inte langre i markup).
-  Bilden ar narmare beskuren (`scale(1.14)`), mjukt oskarp (`blur(1.6px)`) och
-  nedtonad (`brightness(.6)`) sa den inte konkurrerar med siffrorna, och
-  overlayen ar en radial gradient som morknar mot kanterna.
+  Bilden ar narmare beskuren (`scale(1.22)`), mjukt oskarp (`blur(1.6px)`) och
+  nedtonad (`brightness(.72)`) sa den inte konkurrerar med siffrorna, och
+  overlayen ar en radial gradient (0,10 / 0,45 / 0,86) som morknar mot
+  kanterna. Mittstoppet sanks fran 0,55 till 0,45: overlayen, inte brightness,
+  var det som gjorde panelen nästan svart - snon hamnade pa ~66/255.
 - INNE/UTE star centrerade i tva lika stora halvor (`flex:1 1 0`) med en tunn
   delare mellan, i stallet for att hanga i vansterkanten. Panelen ar 176 px
   hog i stallet for 200, sa den inte tar hela forsta skarmen.

@@ -2092,6 +2092,9 @@ def test_hero_uses_own_photo_centered_v127():
     assert ".hero .v{flex:1 1 0;min-width:0;" in raw
     assert ".hero .v + .v{border-left:1px solid rgba(255,255,255,.16)}" in raw
     # vår bild, beskuren och nedtonad - inte en ljus illustration
-    assert "object-fit:cover;\ntransform:scale(1.14);" in raw
+    assert "object-fit:cover;\ntransform:scale(1.22);" in raw
     assert "filter:blur(1.6px)" in raw
-    assert "brightness(.6)" in raw
+    # overlayens mittstopp: 0,45 ar det som ger bilden luft utan att
+    # vit 2,5 em-text tappar kontrast (se PR-kommentaren)
+    assert "rgba(15,16,19,.45) 58%" in raw
+    assert "brightness(.72)" in raw

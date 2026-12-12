@@ -1495,10 +1495,10 @@ min-height:176px;display:flex;align-items:center;justify-content:center;
 border:1px solid rgba(255,255,255,.10);background:rgba(20,22,27,.45);
 -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
 .hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
-transform:scale(1.14);filter:blur(1.6px) saturate(1.05) brightness(.6)}
+transform:scale(1.22);filter:blur(1.6px) saturate(1.05) brightness(.72)}
 .hero .ov{position:absolute;inset:0;
 background:radial-gradient(120% 90% at 50% 0%,rgba(15,16,19,.10) 0%,
- rgba(15,16,19,.55) 58%,rgba(15,16,19,.86) 100%)}
+ rgba(15,16,19,.45) 58%,rgba(15,16,19,.86) 100%)}
 .hero .vals{position:relative;z-index:1;display:flex;align-items:stretch;
 justify-content:center;width:100%;padding:22px 12px}
 .hero .v{flex:1 1 0;min-width:0;display:flex;flex-direction:column;
