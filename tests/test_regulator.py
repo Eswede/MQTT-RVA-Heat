@@ -2026,15 +2026,40 @@ def test_header_is_a_centered_glass_bar_v125():
     assert "justify-content:center" in h1
 
 
-def test_buttons_are_glass_not_solid_gold_v125():
-    """v1.2.5: varje knapp var guld. Nu är guld en accent som bara betyder
-    något: valt läge (.cur) och .primary."""
+def test_buttons_are_glass_not_solid_accent_v125():
+    """v1.2.5: varje knapp var guld. Nu är accentfärgen en accent som bara
+    betyder något: valt läge (.cur) och .primary."""
     import re
     raw = re.sub(r"/\*.*?\*/", "", app.CSS, flags=re.S)
     assert "button{background:rgba(255,255,255,.10)" in raw
-    assert "button.primary,.setbtns button.cur{background:var(--gold)" in raw
-    # den gamla solida gula knappen finns inte kvar
-    assert "button{background:var(--gold)" not in raw
+    assert "button.primary,.setbtns button.cur{background:var(--accent)" in raw
+    # den gamla solida accentknappen finns inte kvar
+    assert "button{background:var(--accent)" not in raw
+
+
+def test_spark_graphs_paverkan_ute_timeline_link():
+    """Graferna visar Påverkan + utetemp (inte Inject), med tidsaxel
+    (klockslag vid 24 h, datum vid 7 dygn); link= gör kortet till en länk."""
+    import re
+    import time as _t
+    now = int(_t.time())
+    with app._db_lock:
+        for i in range(0, 25 * 60, 60):
+            ts = now - i * 60
+            app._db.execute("INSERT OR REPLACE INTO samples VALUES (?,?,?)",
+                            (ts, "influence_c", -1.0 + 0.01 * i))
+            app._db.execute("INSERT OR REPLACE INTO samples VALUES (?,?,?)",
+                            (ts, "ute_temp_c", -8.0 + 0.05 * i))
+        app._db.commit()
+    h = app.spark_svg(86400, link="/")
+    assert "Påverkan" in h and "Ute" in h
+    assert "Inject 24 h" not in h
+    assert '<a class="graph" href="/">' in h
+    assert re.search(r'text-anchor="middle">\d{2}:\d{2}<', h)
+    h7 = app.spark_svg(7 * 86400)
+    assert "7 dygn" in h7
+    assert re.search(r"\d{2}/\d{2}<", h7)
+    assert '<a class="graph"' not in h7
 
 
 def test_retained_replay_is_not_a_measurement_v126():
