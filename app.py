@@ -85,6 +85,7 @@ CYCLE_S = 60  # injektionsberäkning/publicering/logging
 # ---- logg rakt till stdout: `docker logs mqtt-rva-heat` -----------------------------
 _log_states: dict = {}    # nyckel -> senaste meddelandet (endast ändringar loggas)
 _log_first: set = set()  # roller som redan loggats första gången
+_retained_warned: set = set()  # topics dar vi varnat for retained skrap
 _log_lock = threading.Lock()  # _log_states/_log_first nås från flera trådar
 
 
@@ -740,6 +741,27 @@ def on_message(client, userdata, msg):
         roles = list(_topic_to_role.get(msg.topic) or [])
         jkeys = {r: _role_json_key.get(r) for r in roles}
     if not roles:
+        return
+    # v1.2.6: ett retained-meddelande som levereras vid prenumerationen ar ett
+    # MINNE, inte en matning. Utan den har vakten blev ett kvarglomt
+    # retain-varde en levande givare: det levereras om vid varje ateranslutning,
+    # stemplas med ankomsttiden och ser farskt ut i plant.expire_after_s
+    # sekunder (30 min) - och dyker upp igen vid nasta omstart. Precis den
+    # fallan expire_after finns for att tappa, fast pa vara egna indata.
+    #
+    # MQTT 3.1.1 [MQTT-3.3.1-8/-9]: retain-flaggan pa en LEVERANS ar 1 bara
+    # nar meddelandet skickas ut pa nytt for en ny prenumeration. En vanlig
+    # publicering till en befintlig prenumerant kommer alltid med retain=0.
+    # Alltsa: retain=1 har betyder "gammalt minne", aldrig "ny matning".
+    if getattr(msg, "retain", 0):
+        with _lock:
+            first_warn = msg.topic not in _retained_warned
+            if first_warn:
+                _retained_warned.add(msg.topic)
+        if first_warn:
+            log(f"VARNING: retained meddelande pa {msg.topic} ignoreras - "
+                "det ar ett minne, inte en matning. Rensa med: mosquitto_pub "
+                f"-t '{msg.topic}' -r -n")
         return
     for role in roles:  # en topic kan mata flera roller (t1_c + t2_c)
         val = parse_value(msg.payload, jkeys.get(role) or None)

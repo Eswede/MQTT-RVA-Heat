@@ -115,6 +115,36 @@ silent for many minutes without being broken. A value older than the same
 window is not written to SQLite either (`sample_max_age`), and `sec/delta_k`
 stops being published as soon as one of its two inputs goes stale.
 
+**Retained is not a measurement (v1.2.6).** MRH now ignores role messages that
+arrive with the `retain` flag set on the *delivery*. That flag is 1 only when
+the broker re-sends a stored message because a client just subscribed
+([MQTT-3.3.1-8/-9](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html#_Toc398718053));
+a normal publish to an already-subscribed client always arrives with `retain=0`.
+
+Without that rule a forgotten retained value became a phantom sensor: it was
+re-delivered on every reconnect, stamped with the arrival time, and looked
+fresh for the whole `expire_after` window — then vanished, and came back at the
+next restart. It is the same trap `expire_after` exists to plug, on our own
+inputs. The injector side already had the rule (*"a retained value after a
+reboot does not count until a new `seq` arrives"*); now both sides do.
+
+Make sure your producer **publishes on change**, not only once with `retain`:
+
+```yaml
+# right: a real publish on every change (arrives with retain=0)
+trigger: {platform: state, entity_id: sensor.panna_framledning}
+# wrong: publishing once with retain and expecting MRH to trust it later
+```
+
+Clear a leftover with an empty retained message:
+
+```bash
+mosquitto_pub -h <broker> -t "mqtt-rva-heat/sec/fram_c" -r -n
+```
+
+MRH logs one warning per topic when this happens, naming the topic and the
+command that clears it.
+
 **Observation only.** These roles are not inputs to `compute_inject()` or
 `auto_regulate()`. They are logged to `/data/samples.db` and exposed to Home
 Assistant; the regulator is unchanged.

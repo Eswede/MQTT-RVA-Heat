@@ -293,3 +293,22 @@ v0.25 (efter kodgranskning, punkt 1):
 - Test: `test_header_is_a_centered_glass_bar_v125`,
   `test_buttons_are_glass_not_solid_gold_v125`.
 - `regulator.py` orord. Ingen route, ingen logik andrad.
+
+## v1.2.6 (2026-12-11)
+- RETAINED AR INTE EN MATNING. Rollmeddelanden som anlander med `retain`-flaggan
+  satt pa LEVERANSEN ignoreras nu. Flaggan ar 1 bara nar brokern skickar ut ett
+  sparat meddelande for att en klient precis prenumererade
+  (MQTT-3.3.1-8/-9); en vanlig publicering till en befintlig prenumerant
+  kommer alltid med retain=0.
+- Bakgrund: tva sekundarrollerna visade 61,40/41,00 grader utan att nagon givare
+  fanns. Det var kvarglomda retain-varden fran en tidigare koppling. De
+  levererades om vid varje ateranslutning, stemplades med ankomsttiden och sag
+  farska ut i hela `plant.expire_after_s` (30 min) - och dök upp igen vid nasta
+  omstart. Exakt den fallan `expire_after` finns for att tappa, fast pa vara
+  egna indata. Injektionssidan hade redan regeln ("a retained value after a
+  reboot does not count until a new seq arrives"); nu bada.
+- En varningsrad per topic i loggen, med kommandot som rensar den.
+- `docs/MQTT-contract.md`: nytt avsnitt "Retained is not a measurement" med
+  MQTT-referensen och ett ratt/fel-exempel for HA-automationen.
+- Test: `test_retained_replay_is_not_a_measurement_v126`.
+- `regulator.py` orord. Ingen route andrad.
