@@ -2030,3 +2030,37 @@ def test_buttons_are_glass_not_solid_gold_v125():
     assert "button.primary,.setbtns button.cur{background:var(--gold)" in raw
     # den gamla solida gula knappen finns inte kvar
     assert "button{background:var(--gold)" not in raw
+
+
+def test_retained_replay_is_not_a_measurement_v126():
+    """v1.2.6: ett retained-meddelande som levereras vid prenumerationen är ett
+    minne, inte en mätning. Utan vakt blev ett kvarglömt retain-värde en
+    levande givare i 30 minuter — och dök upp igen vid varje omstart.
+
+    MQTT 3.1.1 [MQTT-3.3.1-8/-9]: retain-flaggan på en leverans är 1 bara när
+    meddelandet skickas ut på nytt för en ny prenumeration.
+    """
+    import types as _t
+    topic = "mqtt-rva-heat/sec/fram_c"
+    with app._lock:
+        app._topic_to_role.setdefault(topic, []).append("sec_fram_c")
+    try:
+        # gammalt minne: retain=1 -> ignoreras
+        with app._lock:
+            app._state["samples"].pop("sec_fram_c", None)
+            app._retained_warned.clear()
+        app.on_message(None, None, _t.SimpleNamespace(
+            topic=topic, payload=b"61.40", retain=1))
+        assert "sec_fram_c" not in app._state["samples"]
+        assert topic in app._retained_warned
+
+        # riktig publicering: retain=0 -> sparas
+        app.on_message(None, None, _t.SimpleNamespace(
+            topic=topic, payload=b"52.25", retain=0))
+        rec = app._state["samples"]["sec_fram_c"]
+        assert abs(rec["value"] - 52.25) < 1e-9 and rec["topic"] == topic
+    finally:
+        with app._lock:
+            app._topic_to_role.pop(topic, None)
+            app._state["samples"].pop("sec_fram_c", None)
+            app._retained_warned.clear()
