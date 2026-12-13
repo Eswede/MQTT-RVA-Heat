@@ -2123,3 +2123,26 @@ def test_hero_uses_own_photo_centered_v127():
     # vit 2,5 em-text tappar kontrast (se PR-kommentaren)
     assert "rgba(15,16,19,.45) 58%" in raw
     assert "brightness(.72)" in raw
+
+
+def test_tap_gate_message_shows_both_sides_with_ages_v129():
+    """v1.2.9: raden pekar inte ut en orsak — den visar båda sidorna med sin
+    egen ålder. Tappmätaren sänder var ~100 s, Multical 402 var 16:e, så
+    värdena är aldrig samtidiga. Att skriva dem som tre likvärdiga kriterier
+    fick det att se ut som att primärflödet utlöste pausen."""
+    now = 1_000_000.0
+    reg = {"pw": 3.4000000000000004, "flow_lh": 100.0, "tapflow": 0.903}
+    samples = {"fjv_power_kw": {"ts": now - 16},
+               "tapwater_flow_m3h": {"ts": now - 95}}
+    msg = app.tap_gate_msg(reg, samples, now)
+    assert "primärsida 3.4 kW / 100 l/h (16 s)" in msg
+    assert "tappvatten 0.90 m3/h (95 s)" in msg
+    assert "3.4000" not in msg                  # ingen float-brus
+    assert "pausad" in msg
+
+    # tappmätaren stendöd: ingen tappvatten-del, ingen påhittad ålder
+    msg2 = app.tap_gate_msg({"pw": 20.8, "flow_lh": 540.0, "tapflow": None},
+                            {}, now)
+    assert "tappvatten" not in msg2
+    assert "primärsida 20.8 kW / 540 l/h" in msg2
+    assert "()" not in msg2

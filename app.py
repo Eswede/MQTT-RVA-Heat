@@ -773,7 +773,10 @@ def on_message(client, userdata, msg):
             first = role not in _log_first
             _log_first.add(role)
         if first:
-            log(f"roll {role} = {val} ({msg.topic})   [första värdet]")
+            # v1.2.9: {:g} i stallet for ra float - "37.050000000000004"
+            # och 37.05 ar samma tal, men bara det ena gar att lasa.
+            shown = f"{val:g}" if isinstance(val, float) else val
+            log(f"roll {role} = {shown} ({msg.topic})   [första värdet]")
 
 
 def build_client():
@@ -1241,21 +1244,17 @@ def control_loop():
                         f" -> bias {reg['new_bias']:+.2f} C"
                         + (f", effekt {reg['pw']} kW"
                            if reg["pw"] is not None else ""))
+                # v1.2.9: EN rad per tappstopp, inte en per cykel. Meddelandet
+                # inneholl tidigare live-siffror, och log_change dedupar pa hela
+                # strangen - sa dedupen slog aldrig till: ~51 handelser blev 116
+                # rader i en 26-timmarslogg. Nu loggas overgangen, och raden
+                # visar bada sidorna med sin egen alder (se tap_gate_msg).
+                with _log_lock:
+                    tap_was = _log_states.get("tap_prev")
+                    _log_states["tap_prev"] = bool(reg["pw_tap"])
                 if reg["pw_tap"]:
-                    # detaljerna i meddelandet är de färska värdena; log_change
-                    # dedupar på hela strängen, så EN rad per pass räcker.
-                    det = [p for p in (
-                        f"effekt {reg['pw']} kW" if reg["pw"] is not None
-                        else None,
-                        f"flöde {reg['flow_lh']} l/h" if reg["flow_lh"] is not
-                        None else None,
-                        f"tappvatten {reg.get('tapflow')} m3/h"
-                        if reg.get("tapflow") is not None else None,
-                    ) if p]
-                    log_change("tap",
-                               "tappstopp: " + " / ".join(det)
-                               + " - balansinlärning och "
-                               "effekt-korrigeringen pausad")
+                    if not tap_was:
+                        log(tap_gate_msg(reg, samples, now))
                 elif reg.get("net_hold"):
                     # VÄRDESTABILT meddelande (t1_dip varierar varje cykel;
                     # log_change dedupar på strängen => EN rad per fel).
@@ -1844,6 +1843,40 @@ def render(body_t, dash=False, active="hem", **ctx):
     return HTMLResponse(env.from_string(BASE_T).render(
         css=Markup(CSS), body=Markup(body), dash=dash, active=active,
         mqtt_ok=mqtt_ok))
+
+
+def tap_gate_msg(reg, samples, now) -> str:
+    """En rad for DHW-grinden - UTAN att peka ut en orsak.
+
+    Tappmataren (wmbus) sander var ~100 s, Multical 402 var 16:e. Vardena ar
+    alltsa aldrig samtidiga, och pausen kan komma fran endera grenen i
+    regulatorn. Darfor visas bada sidorna med sin egen alder, i stallet for att
+    app.py gissar vilken som utloste den - den logiken bor i regulatorn, och en
+    gissning har blir fel just nar tappmataren ar stendod.
+
+    Aldern ar poangen: ett tappvarde som ar 95 s gammalt ar inte en matning av
+    samma sekund som effekten, och det ska synas pa raden.
+    """
+    def age(role):
+        rec = samples.get(role) or {}
+        ts = rec.get("ts")
+        return f" ({int(now - ts)} s)" if ts else ""
+
+    parts = []
+    prim = []
+    if reg.get("pw") is not None:
+        prim.append(f"{float(reg['pw']):.1f} kW")
+    if reg.get("flow_lh") is not None:
+        prim.append(f"{float(reg['flow_lh']):.0f} l/h")
+    if prim:
+        parts.append("prim\u00e4rsida " + " / ".join(prim) + age("fjv_power_kw"))
+    if reg.get("tapflow") is not None:
+        parts.append(f"tappvatten {float(reg['tapflow']):.2f} m3/h"
+                     + age("tapwater_flow_m3h"))
+    if not parts:
+        parts.append("ok\u00e4nd orsak")
+    return ("tappstopp: " + " \u00b7 ".join(parts)
+            + " \u2014 balansinl\u00e4rning och effektkorrigering pausad")
 
 
 def fmt_age(ts):
