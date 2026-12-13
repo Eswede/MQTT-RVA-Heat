@@ -353,3 +353,32 @@ v0.25 (efter kodgranskning, punkt 1):
 - `regulator.py` orord: inga trosklar, ingen logik, inget larande andrat.
   Fragan om att vanda prioriteten till primarsignaturen (16 s i stallet for
   100 s) ligger kvar som separat beslut.
+## v1.3.0 (2026-12-12)
+- DHW-GRINDEN VÄND: fjv-effekten är primär indikator, tappmätaren är stöd.
+  Mätt på 6,1 dygn HA-historia (7–13/12, 7 991 minutvärden):
+  - Utan acc-tank är tappvattnet en momentan last i värmeväxlaren: 34
+    händelser, 20–58 kW vid 385–1072 l/h, 1,3 kWh styck, **7,6 % av
+    dygnsenergin** (44 av 579 kWh). Husets uppvärmning ligger på p50 4,1 kW och
+    p95 6,9 kW, så en spik över 12 kW kan bara vara tappvatten.
+  - Tappmätaren mäter **allt** vatten. 73 % av de minuter den visar flöde
+    ligger primäreffekten under 8 kW (median 4,2 kW), och flödet i de minuterna
+    (0,45 m3/h) är samma storlek som vid riktiga tapputtag (0,70). En
+    toalettspolning går inte att skilja från en dusch på siffran.
+  - Gammal regel gatede **74 min/dygn**, den nya **23 min/dygn** — och missar
+    0 av de 34 händelserna.
+- Korskorrelation effekt/tapp toppar vid **lag 0** (+0,55): det har aldrig
+  varit en tajmingfråga. Tappmätaren är i fas, men fel specifik. Uppmätt
+  kadens: `fjv_effekt` 62 s (IR-ögat), vattenmätaren 97 s.
+- Ny nyckel `auto.power_tap_kw` (12 kW). `power_backup_kw` läses bara som
+  bakåtkompatibel fallback i `load_config`, så en handjusterad gammal tröskel
+  följer med i stället för att tyst ersättas av default.
+- Fallback-ordning: effekt saknas → tappflödet ensamt; tappmätare saknas →
+  `power_skip_kw` (8 kW) som v0.19.
+- **Test som bytte svar:** `test_dhw_gate_tapflow_primary_v019` hette "gaterar
+  även när fjv-effekten är låg" och krävde `pw_tap is True` för 3,1 kW +
+  0,12 m3/h. Samma indata ger nu `False`, med motiveringen i testet: 3,1 kW
+  kan bara värma ~53 l/h.
+- Nya tester: `test_dhw_gate_primary_signature_v130` (tre verkliga fall ur
+  loggen: 3,4 kW/0,903 → nej, 20,8 kW/0,0 → ja, 31,6 kW/0,464 → ja) och
+  `test_power_tap_kw_migrates_from_backup_key_v130`.
+- `docs/How-it-works.md` beskriver den nya prioriteringen med mätserien.

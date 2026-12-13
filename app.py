@@ -165,15 +165,18 @@ DEFAULT_CONFIG = {
         "band_size": 5,          # köldfaktorbandens bredd, °C
         "power_gain": 0.5,       # grader inject per kW effectgap (snabb innerslinga)
         "power_max_age_s": 900,  # effectvandet far vara max 15 min gammalt
-        # DHW-gate v0.19: primär indikator är wmbus-tappvattenflödet
-        # (tapwater_flow_m3h: radiatordrift = 0, dusch = 0,3-1,1 m3/h).
-        # Backup: fjv-effekt > power_skip_kw. Primärflödestestet PENSIONERAS:
-        # djukkyla 26/11 körde ren radiatorlast (5,5-8,2 kW) med 300-340 l/h
-        # => 57 min falska tappstopp. Nya nycklar backfills automatiskt av
-        # load_config till gamla config.json.
-        "tapflow_skip_m3h": 0.05,  # m3/h tappvatten: över = tappstopp
-        "power_skip_kw": 8.0,    # kW fjv-effekt: över = backup-tappstopp
-        "flow_skip_lh": 300.0,   # PENSIONERAD i v0.19 (läses inte längre)
+        # DHW-gate v1.3.0: PRIORITETEN VÄND. Fjy-effekten är primär indikator,
+        # tappmätaren är stöd. Utan acc-tank är tappvattnet en momentan last i
+        # värmeväxlaren (20-58 kW vid 385-1072 l/h, 1,3 kWh per händelse), och
+        # tappmätaren mäter ALLT vatten - 73 % av dess flödesminuter har
+        # primäreffekt under 8 kW. Se regulator.py för mätserien.
+        # Primärflödestestet PENSIONERAS: djupkyla 26/11 körde ren radiatorlast
+        # (5,5-8,2 kW) med 300-340 l/h => 57 min falska tappstopp. Nya nycklar
+        # backfills automatiskt av load_config till gamla config.json.
+        "power_tap_kw": 12.0,      # kW: effekt som bara tappvatten ger (huvudtröskel)
+        "tapflow_skip_m3h": 0.05,  # m3/h tappvatten: över = stödvillkor
+        "power_skip_kw": 8.0,      # kW: effektgolv för stödvillkoret (och fallback)
+        "flow_skip_lh": 300.0,     # PENSIONERAD i v0.19 (läses inte längre)
         # Händelsevakter v0.19: regulatorn lär bara i kvasi-jämvikt
         "slope_window_s": 2700,     # lutningsfönster på RÅ rumstemp (45 min)
         "learn_slope_max_c_h": 0.3, # |lutning| över => vädring/kamin pausar lärandet
@@ -191,7 +194,10 @@ DEFAULT_CONFIG = {
         "boost_on_setpoint_change": "off",   # "on" = full fräs eco->comfort
         "boost_coast_s": 1800,               # antagen eftersläpningstid (lärs vid behov)
         "netfault_flow_lh": 20.0,    # T1-dipp = nätfel bara vid flöde över detta (stagnation annars)
-        "power_backup_kw": 12.0,     # effekt-backup när tappmätaren är färsk och säger 0.0
+        # v1.3.0: power_backup_kw läses bara som bakåtkompatibel fallback för
+        # power_tap_kw (så en handjusterad 12:a inte tappas). Nyckeln är kvar
+        # för att gamla config.json ska laddas utan varning.
+        "power_backup_kw": 12.0,     # (deprecated) fallback för power_tap_kw
         # v0.23 (eco-läge): schema i MRH, optimal start, felsäker fallback
         "next_target": None,       # {"target_c", "at": "HH:MM"} dagligen | {"target_c", "deadline": ISO} engång
         "fallback_target_c": 23.0, # passerad engångs-deadline utan nytt mål => detta mål (varmt hus)
@@ -247,6 +253,13 @@ def load_config() -> dict:
                 dst[k] = json.loads(json.dumps(v))
             elif isinstance(v, dict) and isinstance(dst[k], dict):
                 merge(dst[k], v)
+    # v1.3.0: power_tap_kw ersatter power_backup_kw som huvudtroskel. Har nagon
+    # handjusterat den gamla nyckeln ska vardet folja med - merge() hinner
+    # annars fylla power_tap_kw med default och da ar det gamla vardet borta.
+    if isinstance(cfg.get("auto"), dict) and "power_tap_kw" not in cfg["auto"]:
+        old_kw = cfg["auto"].get("power_backup_kw")
+        if old_kw is not None:
+            cfg["auto"]["power_tap_kw"] = old_kw
     merge(cfg, DEFAULT_CONFIG)
     # v1.2.1: gallra rollkopplingar som inte längre finns i ROLES.
     if prune_stale_roles(cfg):

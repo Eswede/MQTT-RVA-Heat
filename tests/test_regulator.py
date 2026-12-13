@@ -501,14 +501,24 @@ def test_dhw_gate_flow_retired_v019():
     assert a["p_bal"]["-5"] == 3.62 and dirty is True
 
 
-def test_dhw_gate_tapflow_primary_v019():
-    # wmbus-tappvatten > 0,05 m3/h gaterar även när fjv-effekten är låg
+def test_dhw_gate_tapflow_alone_does_not_gate_v130():
+    """v0.19 gatede på tappmätaren ENSAM ("gaterar även när fjv-effekten är
+    låg"). v1.3.0 vänder på det - testet är detsamma, svaret är det motsatta.
+
+    3,1 kW kan bara värma ~53 l/h, så ett tappvärde på 0,12 m3/h (≈ 7 kW) kan
+    inte vara samtidig tappvarmvattenlast: det är kallvatten, eller ett
+    medelvärde över mätarens 97 s. Se
+    test_dhw_gate_primary_signature_v130 för mätserien bakom beslutet.
+    """
     a = _auto(setpoint_c=21.5)
     now = time.time()
     reg, dirty = app.auto_regulate(a, (now, 21.4), [], -5.0, 3.1, 120.0, now, 0,
                                    tapflow=0.12)
-    assert reg["pw_tap"] is True and reg["tapflow"] == 0.12
-    assert a["p_bal"]["-5"] == 3.3 and dirty is False
+    assert reg["pw_tap"] is False and reg["tapflow"] == 0.12
+    # ingen tappgrind => balansinlärningen kör: EMA 3,3 -> 3,28.
+    # dirty är False för att ändringen är 0,02 < 0,05 (bara märkbar ändring
+    # triggar config-skrivning) - samma som före v1.3.0.
+    assert a["p_bal"]["-5"] == 3.28 and dirty is False
 
 
 def test_dhw_gate_power_backup_v019():
@@ -2146,3 +2156,59 @@ def test_tap_gate_message_shows_both_sides_with_ages_v129():
     assert "tappvatten" not in msg2
     assert "primärsida 20.8 kW / 540 l/h" in msg2
     assert "()" not in msg2
+def test_dhw_gate_primary_signature_v130():
+    """v1.3.0: primärsignaturen (effekt) är primär grind, tappmätaren är stöd.
+
+    Tre fall direkt ur HA-historiken 7-13/12. Utan acc-tank är tappvattnet en
+    momentan last i värmeväxlaren (20-58 kW), och tappmätaren mäter ALLT
+    vatten — 73 % av dess flödesminuter har primäreffekt under 8 kW.
+    """
+    now = time.time()
+
+    # 17:32 — 3,4 kW / 100 l/h med tappmätaren på 0,903 m3/h.
+    # Kallvatten (toalett/tapp): 3,4 kW kan bara värma ~59 l/h, så 903 l/h kan
+    # inte vara samtidig tappvarmvattenlast. Ska INTE gatera (v0.19 gjorde det).
+    reg, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                               3.4, 100.0, now, 0, tapflow=0.903)
+    assert reg["pw_tap"] is False
+
+    # 19:27 — 20,8 kW / 540 l/h med tappmätaren på 0,0.
+    # Riktigt tapputtag: huset behöver ~4 kW, 20,8 kW kan bara vara tappvatten.
+    reg2, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                                20.8, 540.0, now, 0, tapflow=0.0)
+    assert reg2["pw_tap"] is True
+
+    # 13:41 — 31,6 kW / 763 l/h med tappmätaren på 0,464 (i fas).
+    reg3, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                                31.6, 763.0, now, 0, tapflow=0.464)
+    assert reg3["pw_tap"] is True
+
+    # stödbranchen: vatten flödar OCH effekten ligger över 8 kW -> gatera
+    reg4, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                                9.0, 200.0, now, 0, tapflow=0.5)
+    assert reg4["pw_tap"] is True
+
+    # fallback: ingen effekt alls -> tappflödet är enda signalen
+    reg5, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                                None, None, now, 0, tapflow=0.5)
+    assert reg5["pw_tap"] is True
+
+
+def test_power_tap_kw_migrates_from_backup_key_v130():
+    """En handjusterad power_backup_kw ska följa med till power_tap_kw, annars
+    hade merge() fyllt på default 12 och tyst tappat användarens värde."""
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+    d = _P(_tf.mkdtemp(prefix="mrh-cfg-"))
+    cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+    cfg["auto"].pop("power_tap_kw", None)
+    cfg["auto"]["power_backup_kw"] = 20.0
+    (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+    old_path = app.CONFIG_PATH
+    app.CONFIG_PATH = d / "config.json"
+    try:
+        loaded = app.load_config()
+        assert loaded["auto"]["power_tap_kw"] == 20.0
+    finally:
+        app.CONFIG_PATH = old_path

@@ -411,23 +411,38 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
     dirty = False
     hold = abs(err) <= float(a["deadband_c"])
 
-    # DHW-gate v0.19: primär indikator är wmbus-tappvattenflödet (läser 0
-    # vid ren radiatorlast); backup är fjv-effekten. Primärflödestestet är
-    # pensionerat (falska tappstopp i djupkyla 26/11, se changelog).
-    # v0.22: tappmätaren är primär även för BACKUP-TRÖSKELN. Säger en färsk
-    # mätare 0.0 (ren radiatorlast) krävs power_backup_kw (12 kW, t.ex.
-    # värmareladdning 1/12 07:30: 14,5 kW / 483 l/h) för att gatera -
-    # radiatoråterhämtning (1/12 12:00-12:09: 8,3-10 kW / 219-237 l/h)
-    # loggas alltså inte längre som tappstopp. power_skip_kw (8 kW) gäller
-    # bara när tapflow är okänt (mätare borta/stel).
+    # DHW-gate v1.3.0: VAND PRIORITET. Primarsignaturen (fjv-effekt) ar
+    # primar indikator, tappmataren ar stod. Bakgrunden, matt pa 6,1 dygn
+    # (7-13/12, 7 991 minutvarden ur HA-historiken):
+    #
+    #   - Utan acc-tank ar tappvattnet en MOMENTAN last i varmevaXLAREN:
+    #     34 handelser, 20-58 kW vid 385-1072 l/h, 1,3 kWh styck, 7,6 % av
+    #     dygnsenergin. Husets uppvarmning behover ~4 kW (p50) och 6,9 kW vid
+    #     p95, sa en spik over ~12 kW kan bara vara tappvatten.
+    #   - Tappmataren mater ALLT vatten - kallt som varmt. 73 % av de minuter
+    #     den visar flode ligger primareffekten under 8 kW (median 4,2 kW), och
+    #     medelflodet i de minuterna (0,45 m3/h) ar samma storlek som vid
+    #     riktiga tapputtag (0,70). En toalettspolning gar alltsa inte att
+    #     skilja fran en dusch pa siffran.
+    #   - Gammal regel (tappmataren bestammer) gatede 74 min/dygn. Den har
+    #     gatar 23 min/dygn och missar 0 av de 34 handelserna.
+    #
+    # Det har aldrig varit en tajmingfraga: korskorrelation effekt/tapp toppar
+    # vid lag 0 (+0,55). Tappmataren ar i fas - den ar bara fel specifik.
+    #
+    # Fallback-ordning (oforandrad dar den gamla var rimlig):
+    #   pw saknas            -> tappflodet ar enda signalen
+    #   tappmataren saknas   -> power_skip_kw (8 kW), som v0.19
     tapflow_on = (tapflow is not None
                   and tapflow > float(a.get("tapflow_skip_m3h", 0.05)))
-    if tapflow_on:
-        pw_tap = True
+    hot_kw = float(a.get("power_tap_kw", a.get("power_backup_kw", 12.0)))
+    support_kw = float(a.get("power_skip_kw", 8.0))
+    if pw is None:
+        pw_tap = tapflow_on
     elif tapflow is None:
-        pw_tap = pw is not None and pw > float(a.get("power_skip_kw", 8.0))
+        pw_tap = pw > support_kw
     else:
-        pw_tap = pw is not None and pw > float(a.get("power_backup_kw", 12.0))
+        pw_tap = (pw > hot_kw) or (tapflow_on and pw > support_kw)
 
     # Händelsevakter v0.19: lär bara i kvasi-jämvikt.
     slope = _slope_c_h(ar_hist, now, int(a.get("slope_window_s", 2700)))
