@@ -331,3 +331,25 @@ v0.25 (efter kodgranskning, punkt 1):
   nu bade sidobakgrund i CSS och hero-bild pa Hem - pa alla andra sidor bara
   CSS).
 - `regulator.py` orord.
+
+## v1.2.9 (2026-12-12)
+- TAPPSTOPP-RADEN LJUGER INTE LANGRE. Den skrev ut effekt, primarflode och
+  tappvatten som tre likvardiga kriterier, fast bara ett av dem utloste
+  pausen. Nu visas bada sidorna med sin EGEN alder:
+  `tappstopp: primarsida 3.4 kW / 100 l/h (16 s) - tappvatten 0.90 m3/h (95 s)`
+  Aldern ar hela poangen: tappmataren (wmbus) sander var ~100 s medan
+  Multical 402 sander var 16:e, sa vardena ar aldrig samtidiga. Ett
+  tappvarde som ar 95 s gammalt ar inte en matning av samma sekund som
+  effekten - och 3,4 kW kan bara varma ~59 l/h, inte 903.
+- EN RAD PER TAPPSTOPP, inte en per cykel. Meddelandet inneholl tidigare
+  live-siffror, och `log_change` dedupar pa hela strangen - sa dedupen slog
+  aldrig till. ~51 handelser blev 116 rader i en 26-timmarslogg. Nu loggas
+  overgangen med `_log_states["tap_prev"]`, medan natfel-/vadrings-/
+  kaminraderna behaller sin dedupe.
+- FORSTA-VARDET-RADEN formateras med `{:g}`, sa `37.050000000000004` blir
+  `37.05`. Samma tal, men bara det ena gar att lasa.
+- Ny ren funktion `tap_gate_msg()` (testbar utan MQTT/tradar) och test
+  `test_tap_gate_message_shows_both_sides_with_ages_v129`.
+- `regulator.py` orord: inga trosklar, ingen logik, inget larande andrat.
+  Fragan om att vanda prioriteten till primarsignaturen (16 s i stallet for
+  100 s) ligger kvar som separat beslut.
