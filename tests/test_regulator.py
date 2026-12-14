@@ -2037,29 +2037,19 @@ def test_buttons_are_glass_not_solid_accent_v125():
     assert "button{background:var(--accent)" not in raw
 
 
-def test_spark_graphs_paverkan_ute_timeline_link():
-    """Graferna visar Påverkan + utetemp (inte Inject), med tidsaxel
-    (klockslag vid 24 h, datum vid 7 dygn); link= gör kortet till en länk."""
-    import re
-    import time as _t
-    now = int(_t.time())
-    with app._db_lock:
-        for i in range(0, 25 * 60, 60):
-            ts = now - i * 60
-            app._db.execute("INSERT OR REPLACE INTO samples VALUES (?,?,?)",
-                            (ts, "influence_c", -1.0 + 0.01 * i))
-            app._db.execute("INSERT OR REPLACE INTO samples VALUES (?,?,?)",
-                            (ts, "ute_temp_c", -8.0 + 0.05 * i))
-        app._db.commit()
-    h = app.spark_svg(86400, link="/")
-    assert "Påverkan" in h and "Ute" in h
-    assert "Inject 24 h" not in h
-    assert '<a class="graph" href="/">' in h
-    assert re.search(r'text-anchor="middle">\d{2}:\d{2}<', h)
-    h7 = app.spark_svg(7 * 86400)
-    assert "7 dygn" in h7
-    assert re.search(r"\d{2}/\d{2}<", h7)
-    assert '<a class="graph"' not in h7
+def test_no_svg_graphs_in_web_ui_history_in_ha():
+    """Graferna togs bort ur webben (v1.2.8): historik visas i Home Assistant
+    istället (ute/inject/influence publiceras redan på MQTT med auto-discovery).
+    Sidorna ska inte innehålla några <svg>-grafer längre, men siffrorna finns kvar."""
+    app.CONFIG["mqtt"]["host"] = "localhost"
+    dash = str(app.dashboard().content)
+    tune = str(app.tune_get().content)
+    for page in (dash, tune):
+        assert "<svg" not in page.replace('<svg viewBox="0 0 24 24"', "")  # bara nav-ikoner
+        assert "polyline" not in page
+    assert 'id="v-inject"' in dash and 'id="v-influence"' in dash
+    assert 'id="v-inject"' in tune and 'id="v-influence"' in tune
+    assert not hasattr(app, "spark_svg")
 
 
 def test_retained_replay_is_not_a_measurement_v126():
