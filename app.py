@@ -1853,12 +1853,6 @@ DASH_T = """
 <a href="/tuning">Ändra i Styrning →</a></div>
 {{ reg_status }}
 
-<h2>MQTT-ingångar</h2>
-<table><tr><th>Roll</th><th>Värde</th><th>Senast</th><th>Topic</th></tr>
-{% for r in rows %}<tr><td>{{r.role}}</td><td>{{r.val}}</td>
-<td class="muted">{{r.age}}</td><td class="muted">{{r.topic}}{{r.diag}}</td></tr>{% endfor %}
-</table>
-
 <h2>Väder, {{ place }} (Open-Meteo, lat {{lat}} lon {{lon}})</h2>
 <div class="card"><span>Ute / Köldfaktor</span><span class="big">{{ w_temp }} / {{ w_kold }} °C</span></div>
 <div class="card"><span>Vind / moln / sol</span><span class="muted">{{w_wind}} km/h, {{w_cc}} %, {{w_rad}} W/m²</span></div>
@@ -1893,13 +1887,8 @@ gårdsprognos (microklimat, höjd över havet).</p>
 <label>Latitud</label><input name="lat" value="{{cfg['location']['lat']}}">
 <label>Longitud</label><input name="lon" value="{{cfg['location']['lon']}}">
 
-<h2>MQTT-topics att prenumerera på</h2>
-<table class="roles"><tr><th>Roll</th><th>Topic-filter</th></tr>
-{% for role, hint in roles.items() %}<tr>
-<td>{{role}}<div class="muted">{{hint}}</div></td>
-<td><input name="topic_{{role}}" value="{{cfg['topics'][role]}}"
-   placeholder="t.ex. homeassistant/sensor/namn/state"></td></tr>{% endfor %}
-</table>
+<p><a href="/topics">Topic-kopplingar (roll → topic-filter) finns nu på
+Topics-sidan →</a></p>
 <button>Spara</button></form>
 <h2>Topics på brokern</h2>
 <div class="card"><span>Sedda topics (senaste timmen, minnestabellen)</span>
@@ -2080,11 +2069,11 @@ def topic_diag(spec):
     return out
 
 
-@app.get("/", response_class=HTMLResponse)
-def dashboard():
-    if not CONFIG["mqtt"]["host"]:
-        return RedirectResponse("/setup")
-    w = _state["weather"]
+def ingangar_rows():
+    """MQTT-ingångstabellen (roll, värde, senast, topic + diagnos). Visas
+    överst på Topics-sidan - det är ett verktyg för att verifiera
+    topic-kopplingarna, inte förstasidans jobb."""
+
     s = _state["samples"]
     rows = []
     for role in ROLES:
@@ -2098,6 +2087,14 @@ def dashboard():
             "topic": (rec["topic"] if rec else (spec or "-")),
             "diag": Markup(topic_diag(spec)) if stale else Markup(""),
         })
+    return rows
+
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard():
+    if not CONFIG["mqtt"]["host"]:
+        return RedirectResponse("/setup")
+    w = _state["weather"]
 
     a = CONFIG["auto"]
     rec = _state["samples"].get("indoor_temp_c")
@@ -2213,7 +2210,7 @@ def dashboard():
         esp32_cls=esp32_chip(_state.get("esp32") or {}, time.time())[1],
         inject=_state["inject_c"], influence=_state["influence_c"],
         off=CONFIG["injector"]["offset_c"],
-        ute=current_ute(), rows=rows,
+        ute=current_ute(),
         lat=CONFIG["location"]["lat"], lon=CONFIG["location"]["lon"],
         w_temp=((w or {}).get("temp_c", "-")),
         w_kold=((w or {}).get("koldfaktor_c", "-")),
@@ -2319,6 +2316,22 @@ GEO_URL = ("https://geocoding-api.open-meteo.com/v1/search"
            "?name={q}&count=8&language=sv&format=json")
 
 TOPICS_T = """
+<h2>MQTT-ingångar</h2>
+<table><tr><th>Roll</th><th>Värde</th><th>Senast</th><th>Topic</th></tr>
+{% for r in ing_rows %}<tr><td>{{r.role}}</td><td>{{r.val}}</td>
+<td class="muted">{{r.age}}</td><td class="muted">{{r.topic}}{{r.diag}}</td></tr>{% endfor %}
+</table>
+
+<h2>MQTT-topics att prenumerera på</h2>
+<form method="post" action="/topics/save">
+<table class="roles"><tr><th>Roll</th><th>Topic-filter</th></tr>
+{% for role, hint in roles.items() %}<tr>
+<td>{{role}}<div class="muted">{{hint}}</div></td>
+<td><input name="topic_{{role}}" value="{{cfg['topics'][role]}}"
+   placeholder="t.ex. homeassistant/sensor/namn/state"></td></tr>
+{% endfor %}</table>
+<button>Spara</button></form>
+
 <h2>Topics som publiceras på brokern</h2>
 <form method="get" action="/topics">
 <label>Filtrera (sök i topic-namn eller värde)</label>
@@ -2408,6 +2421,7 @@ def topics(q: str = "", showall: str = "", page: int = 1):
         pager = ""
     role_opts = "".join(f'<option value="{r}">{r}</option>' for r in ROLES)
     return render(TOPICS_T, active="topics", rows=rows, q=q or "",
+                  ing_rows=ingangar_rows(), cfg=CONFIG, roles=ROLES,
                   role_opts=Markup(role_opts),
                   allsel="checked" if showall else "",
                   n=len(rows), total=len(all_rows),
@@ -2425,7 +2439,26 @@ async def topics_use(request: Request):
             save_config(CONFIG)
         _mqtt_rebuild.set()  # prenumerera om med den nya rollkopplingen
         log(f"rollkoppling: {role} <- {topic}")
-    return RedirectResponse("/setup", status_code=303)
+    return RedirectResponse("/topics", status_code=303)
+
+
+@app.post("/topics/save")
+async def topics_save(request: Request):
+    """Spara roll->topic-kopplingarna från Topics-sidan (eget formulär,
+    så att /setup inte behöver innehålla topic-fälten)."""
+    f = await request.form()
+    with _cfg_lock:
+        old = dict(CONFIG["topics"])
+        for role in ROLES:
+            key = f"topic_{role}"
+            if key in f:
+                CONFIG["topics"][role] = f.get(key, "").strip()
+        changed = CONFIG["topics"] != old
+        if changed:
+            save_config(CONFIG)
+    if changed:
+        _mqtt_rebuild.set()   # nya rollkopplingar: prenumerera om NU
+    return RedirectResponse("/topics", status_code=303)
 
 
 @app.get("/geo/search", response_class=HTMLResponse)
@@ -2517,7 +2550,9 @@ def _setup_apply(f) -> bool:
         pass  # ogiltig position ignoreras, konfig behålls
     old_topics = dict(CONFIG["topics"])
     for role in ROLES:
-        CONFIG["topics"][role] = f.get(f"topic_{role}", "").strip()
+        key = f"topic_{role}"
+        if key in f:   # bara när fältet finns med (topic-formuläret bor nu på /topics)
+            CONFIG["topics"][role] = f.get(key, "").strip()
     if CONFIG["topics"] != old_topics:
         mqtt_changed = True   # nya rollkopplingar: prenumerera om NU
     save_config(CONFIG)
