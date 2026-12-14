@@ -291,7 +291,7 @@ title="MQTT {{ 'ansluten' if mqtt_ok else 'nere' }}"></span></h1></header>
  <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2 2M16.7 16.7l2 2M18.7 5.3l-2 2M7.3 16.7l-2 2"/></svg>
  <span>Inställningar</span></a>
 </nav>
-{% if dash %}<script src="/static/app.js" defer></script>{% endif %}
+<script src="/static/app.js" defer></script>
 </body></html>"""
 
 DASH_T = """

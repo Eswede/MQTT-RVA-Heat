@@ -58,10 +58,12 @@
   setInterval(tick, 15000);
   tick();
 
-  // v1.7.8: swajpa horisontellt for att byta flik (Hem -> Styrning -> Topics
-  // -> Installningar). Bara pa touch; ignorerar formularelement.
+  // v1.7.8: swajpa horisontellt for att byta flik. VANSTER = tillbaka
+  // (foregaende flik), HOGER = framat. Pa forsta/sista fliken gor svepet
+  // ingenting (blockar samtidigt Chromes eget kantsvep sa appen inte
+  // stangs). app.js laddas nu pa alla sidor, sa svepet finns overallt.
   var PAGES = ['/', '/tuning', '/topics', '/setup'];
-  var tx0 = null, ty0 = null;
+  var tx0 = null, ty0 = null, swiping = false;
   document.addEventListener('touchstart', function (e) {
     if (e.touches.length !== 1) { tx0 = null; return; }
     var t = e.target;
@@ -70,16 +72,27 @@
               t.tagName === 'A')) { tx0 = null; return; }
     tx0 = e.touches[0].clientX;
     ty0 = e.touches[0].clientY;
+    swiping = false;
   }, {passive: true});
+  document.addEventListener('touchmove', function (e) {
+    if (tx0 === null) return;
+    var dx = e.touches[0].clientX - tx0;
+    var dy = e.touches[0].clientY - ty0;
+    if (!swiping && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      swiping = true;   // tydligt horisontellt svep: stoppa webblasarens
+      e.preventDefault(); // eget kantsvep (t.ex. stanga appen pa forsta sidan)
+    }
+    if (swiping) e.preventDefault();
+  }, {passive: false});
   document.addEventListener('touchend', function (e) {
     if (tx0 === null) return;
     var dx = e.changedTouches[0].clientX - tx0;
     var dy = e.changedTouches[0].clientY - ty0;
     tx0 = null;
-    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return; // ej tydligt horisontellt
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
     var cur = PAGES.indexOf(location.pathname);
     if (cur < 0) return;
-    var next = dx < 0 ? cur + 1 : cur - 1;   // vänster-swajp = framåt
+    var next = dx < 0 ? cur - 1 : cur + 1;   // vänster = tillbaka, höger = framåt
     if (next >= 0 && next < PAGES.length) location.href = PAGES[next];
   }, {passive: true});
 })();
