@@ -82,6 +82,10 @@ HEARTBEAT_FILE = DATA / "heartbeat"
 DATA.mkdir(parents=True, exist_ok=True)
 
 WEB_PORT = int(os.environ.get("MQTT_RVA_HEAT_PORT", "8080"))
+# v1.7.4: satts som ARG/ENV i Dockerfile fran taggnamnet (CI). Kor man ur
+# kallkoden star det "dev". Utan det har gar det inte att svara pa "vilken
+# version kor jag?" nar imagen heter :latest.
+VERSION = os.environ.get("MRH_VERSION", "dev")
 CYCLE_S = 60  # injektionsberäkning/publicering/logging
 
 # ---- logg rakt till stdout: `docker logs mqtt-rva-heat` -----------------------------
@@ -2801,7 +2805,7 @@ def healthz():
 # --------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    log("startar: webb på port "
+    log(f"startar: mqtt-rva-heat {VERSION} - webb på port "
         f"{WEB_PORT}, data i {DATA}, mqtt {CONFIG['mqtt']['host'] or 'ej satt'}"
         f" | mode {CONFIG['injector']['mode']}, reglering "
         f"{CONFIG['auto'].get('enabled', 'off')}")

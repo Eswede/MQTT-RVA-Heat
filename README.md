@@ -62,8 +62,24 @@ mjukvaran stannar.
 ```bash
 git clone https://github.com/Eswede/MQTT-RVA-Heat.git
 cd MQTT-RVA-Heat
-docker compose up -d --build     # webb på :8080
+docker compose up -d             # hämtar ghcr.io/eswede/mqtt-rva-heat:latest, webb på :8080
+docker logs mqtt-rva-heat | head -1   # "startar: mqtt-rva-heat v1.7.4 - ..."
 ```
+
+Uppdatera till senaste releasen:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+Bygga ur källkoden i stället (utveckling, publicerar ingenting):
+
+```bash
+docker compose -f docker-compose.build.yml up -d --build
+```
+
+`docker-compose.yml` hämtar alltså färdigbygda images och innehåller därför
+ingen `build:` — annars hoppar `docker compose pull` över tjänsten.
 
 Hårdvaran byggs separat: [firmware/README.md](firmware/README.md) och
 [kicad/README.md](kicad/README.md).
