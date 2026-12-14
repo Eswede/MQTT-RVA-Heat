@@ -112,7 +112,11 @@ ROLES = {
     "fjv_energy_mwh":    "Fjärrvärme-energi, ACKUMULERAD räknare i MWh (Kamstrup 'energy', format 123.456 = 1 kWh upplösning. Bind som 'fjv/kamstrup/values|energy'; tim-delta loggas som kWh)",
     "fjv_volume_m3":     "Fjärrvärme-volym, ACKUMULERAD räknare (m3; Kamstrup 'volume')",
     "fjv_tempdiff_k":    "Kamstrup tempDiff (mätarens egna delta-T, K)",
-    "kamin_on":          "Kamin på/av (1/0) - valfri händellogg, filtrerar marsregressionen",
+    # v1.4.0: rollen "kamin_on" är BORTTAGEN. En manuell toggle kan glömmas
+    # kvarlåtande (retained "1" i timmar) och då pausas inlärningen i onödan;
+    # kamin-/sol-episoden känns igen av rumstemperaturen själv (se
+    # _kamin_episode i regulator.py). Gamla config.json-kopplingar städas
+    # automatiskt av prune_stale_roles().
     # v1.2: sekundärsidan = husets EGEN krets (RVA -> radiatorerna). Primärsidan
     # är fjärrvärmenätet (t1_c/t2_c från Kamstrup). Två givare matas in på
     # mqtt-rva-heat/sec/... - idag från HA/Zigbee, i morgon från ESP32:ns
@@ -181,6 +185,17 @@ DEFAULT_CONFIG = {
         "slope_window_s": 2700,     # lutningsfönster på RÅ rumstemp (45 min)
         "learn_slope_max_c_h": 0.3, # |lutning| över => vädring/kamin pausar lärandet
         "netfault_drop_c": 5.0,     # T1-dipp under timmedian => nätfel pausar lärandet
+        # v1.4.0: kamin-/sol-episod på NIVÅ, inte lutning (se _kamin_episode).
+        # Lutningsvakten ser bara flanken; en brasa håller rummet 1,5-2 K över
+        # börvärde i 12 h medan lutningen är ~0. Mätt 12-13/12: vakten pausade
+        # 3 av 62 lärticks, bias lärde -3,00 C (klippet). Med episoden: 46
+        # pausade, bias -0,32. Ingen toggle: episoden öppnas och släpps av
+        # rumstemperaturen själv.
+        "kamin_lift_c": 0.6,        # rum över börvärde + dödband => utanför var kontroll
+        "kamin_confirm_s": 1800,    # måste hålla 30 min innan episoden öppnas (brus)
+        "kamin_release_s": 1800,    # släpps först när rummet legat i dödbandet 30 min
+        "kamin_max_s": 43200,       # 12 h tak: en riktig överhettning ska läras ned
+        "kamin_solar_wm2": 15.0,    # solprognos över detta => etiketten "sol?" i loggen
         # v0.22 (efter 12°-testet 1/12): bias-frys i shadow + settle-frys,
         # flödesgaterad nätfelsvakt, delad tapp-backup (se changelog ovan).
         "learn_in_shadow": "off",   # "off" = bias lär inte i shadow (felet kan inte stängas)
@@ -1247,7 +1262,8 @@ def control_loop():
                                            mode=CONFIG["injector"].get("mode"),
                                            setpoint_age_s=setpoint_age_s,
                                            injector_stale=bool(
-                                               _state["injector_stale"]))
+                                               _state["injector_stale"]),
+                                           solar_wm2=w.get("solar_wm2"))
             if reg is not None:
                 with _lock:
                     _state["last_learn"] = reg["learn_ts"]
@@ -1265,6 +1281,42 @@ def control_loop():
                 with _log_lock:
                     tap_was = _log_states.get("tap_prev")
                     _log_states["tap_prev"] = bool(reg["pw_tap"])
+                # v1.4.0: kamin-/sol-episoden loggas utanför elif-kedjan -
+                # övergången finns bara i EN cykel, så ett samtidigt tappstopp
+                # får inte svälja raden. EN rad när episoden öppnas, EN när den
+                # släpps. Ingen toggle: regulatorn känner igen episoden själv.
+                if reg.get("kamin_changed"):
+                    st = reg.get("kamin_st") or {}
+                    if reg.get("kamin_active"):
+                        over = float(reg["ar_c"]) - float(reg["bor_c"])
+                        sol = reg.get("solar_wm2")
+                        sunny = False
+                        if sol is not None:
+                            try:
+                                sunny = float(sol) >= float(
+                                    a.get("kamin_solar_wm2", 15.0))
+                            except (TypeError, ValueError):
+                                sunny = False
+                        log("inlärning pausad: "
+                            + ("sol eller kamin/ugn? " if sunny
+                               else "kamin/ugn? ")
+                            + f"rum {reg['ar_c']:.1f} C, {over:+.1f} K över "
+                            "börvärde"
+                            + (f" (sol {float(sol):.0f} W/m2)"
+                               if sunny else "")
+                            + " - pausar tills rummet är tillbaka inom "
+                            f"dödbandet ({a.get('deadband_c', 0.3)} C)")
+                    else:
+                        dur = 0.0
+                        t0 = st.get("t0")
+                        if t0:
+                            dur = max(0.0, now - float(t0)) / 3600.0
+                        peak = st.get("peak")
+                        log("inlärning återupptagen: rum "
+                            f"{reg['ar_c']:.1f} C efter {dur:.1f} h"
+                            + (f" (topp {float(peak):.1f} C)"
+                               if peak is not None else "")
+                            + " - bandminnet orört")
                 if reg["pw_tap"]:
                     if not tap_was:
                         log(tap_gate_msg(reg, samples, now))

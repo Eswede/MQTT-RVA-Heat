@@ -382,3 +382,47 @@ v0.25 (efter kodgranskning, punkt 1):
   loggen: 3,4 kW/0,903 → nej, 20,8 kW/0,0 → ja, 31,6 kW/0,464 → ja) och
   `test_power_tap_kw_migrates_from_backup_key_v130`.
 - `docs/How-it-works.md` beskriver den nya prioriteringen med mätserien.
+
+## v1.4.0 (2026-12-14)
+- KAMIN-/SOL-EPISOD PÅ NIVÅ, INTE LUTNING. Lutningsvakten
+  (`auto.learn_slope_max_c_h`) ser bara **flanken**. Mätt på Do6LmxBv 7–13/12
+  (Ngenic-innegivaren): brasan tändes ~15:45 den 12:e, rummet låg 24,1–24,75 °C
+  i **12,4 h** över dödbandet, och lutningen i platån var ~0. Vakten loggade
+  sex korta fönster (18:57, 21:35, 07:03, 10:52, 15:58, 18:35) och ingenting
+  emellan. Simulering mot samma serie (börvärde 22,5, `learn_rate` 0,05,
+  `learn_interval_s` 900, `max_correction_c` 3,0):
+  - som koden såg ut: **3 pausade av 62 lärticks → bias −3,00 °C (klippet)**
+  - med episoden: **46 pausade av 62 → bias −0,32 °C**
+  Det var alltså inte en störande loggrad: hela bandminnet för köldfaktorn
+  raderades av ett fel som inte var vårt.
+- Ny mekanism i `regulator.py` (`_kamin_episode`):
+  `kamin_lift_c` 0,6 · `kamin_confirm_s` 1800 · `kamin_release_s` 1800 ·
+  `kamin_max_s` 43200. Episoden öppnas när rummet legat över börvärde +
+  dödband + `kamin_lift_c` i 30 min, pausar bias **och** balanseffekt, och
+  släpps först när rummet legat i dödbandet i 30 min. Onsetsfasen pausar
+  också: 30 min utebliven inlärning är gratis, 30 min felaktig är det inte.
+- TAKET `kamin_max_s` är poängen: en riktig överhettning (vår bias är för hög)
+  går aldrig tillbaka in i dödbandet av sig själv, så efter 12 h släpps
+  episoden och bias lärs ned som vanligt. En brasa går tillbaka. Det är
+  tidskonstanten, inte lutningen, som skiljer dem. Ett utlöst tak öppnar inte
+  en ny episod förrän rummet varit i dödbandet igen.
+- **ROLLEN `kamin_on` ÄR BORTTAGEN.** Ingen MQTT-toggle: en manuell
+  `input_boolean` kan glömmas kvarlämnad (retained "1" i timmar) och pausar då
+  inlärningen i onödan. Gamla `config.json`-kopplingar städas automatiskt av
+  `prune_stale_roles()` (v1.2.1), och HA-exemplet i `examples/ha_extras.yaml`
+  lär inte längre ut någon knapp.
+- **SOLPROGNOSEN ANVÄNDS — men bara som etikett.** `auto.solar_wm2` skickas in
+  i `auto_regulate`. Prognosen är global horisontalstrålning, 25–50 W/m² i en
+  Borlänge-december, vilket ligger under energibalansens ±1,5 kW-brus. Mätt:
+  residualen `0,154·(rum − ute) − P` slår till sju timmar i sträck på 12-09
+  natt när huset låg **20,2 °C** — alltså felriktning. Den kan därför inte vara
+  detektorn. Över `kamin_solar_wm2` (15 W/m²) byter loggraden bara namn till
+  "sol eller kamin/ugn?" så man vet om det är värt att gå och titta på
+  braskaminen. Åtgärden är identisk: rumstemperaturen är inte orsakad av vår
+  `inject`, så bias ska inte lära.
+- Loggen går från sex rader per episod till två: en när den öppnas, en när den
+  släpps, med topp och varaktighet.
+- 8 nya tester: platå-öppning utan lutning, 8 h platå utan en enda lärticks,
+  släpp efter lugn, att ett vanligt börvärdesteg inte öppnar episoden, taket,
+  överlevnad över omstart, sol-etiketten, samt att rollen och HA-exemplet är
+  borta.

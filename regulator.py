@@ -346,9 +346,102 @@ def learn_k_upp(tab, band, measured_kph, rate=0.2, lo=0.05, hi=3.0):
     return round(max(lo, min(hi, old * (1.0 - rate) + m * rate)), 3)
 
 
+def _kamin_episode(a, room, err, now):
+    """Kamin-/sol-episod: rummet ligger mer an kamin_lift_c over börvärde +
+    dödband. Returnerar (hold, state, changed).
+
+    VARFOR EN EPISOD OCH INTE EN LUTNING.
+    Lutningsvakten (learn_slope_max_c_h) ser bara FLANKEN. Matt pa
+    Do6LmxBv-historiken 7-13/12 (Ngenic-innegivaren):
+
+      12-12 ~15:45  brasan tands (inne i HA-luckan 11:23-16:34, omatt)
+      12-12 16:34   rum 24,12 C - redan 1,6 K over börvärde 22,5
+      12-12 22:28   topp 24,75 C (andra ilaggningen, +0,65 K pa 1,5 h)
+      12-13 05:00   tillbaka i dödbandet (22,67)
+
+    12,4 h utanfor dödbandet. Lutningen i platån ar ~0, sa vakten slappte:
+    den loggade sex korta fonster (18:57, 21:35, 07:03, 10:52, 15:58,
+    18:35) och ingenting emellan. Under de 44 larandetillfall som lag fria
+    larde bias -3,00 C - klippet - av ett fel som inte var varat (simulering
+    mot samma serie: 3 pausade av 62 tillfallen, bias -3,00; med episod:
+    46 pausade, bias -0,32).
+
+    Darfor: start/hold/slapp pa NIVA, inte lutning.
+      start:  err < -(dödband + kamin_lift_c) i kamin_confirm_s
+      hold:   tills rummet legat inom dödbandet i kamin_release_s
+      tak:    kamin_max_s. En riktig overhettning (var bias ar for hog) gar
+              aldrig tillbaka sjalv - efter taket ska den laras ned som
+              vanligt. En brasa gar tillbaka. Det ar tidskonstanten, inte
+              lutningen, som skiljer dem.
+
+    Ingen toggle: episoden oppnas och slapps av rumstemperaturen sjalv.
+    Sol och kamin gar inte att skilja i den har datan (prognosen ar global
+    horisontalstralning, 25-50 W/m2 i december - se docs/Plant-model.md),
+    men atgarden ar identisk: rumstemperaturen ar inte orsakad av var inject,
+    sa bias ska inte lara.
+    """
+    st = a.get("kamin")
+    st = dict(st) if isinstance(st, dict) else {}
+    lift = float(a.get("kamin_lift_c", 0.6))
+    conf = int(a.get("kamin_confirm_s", 1800))
+    rel = int(a.get("kamin_release_s", 1800))
+    cap = int(a.get("kamin_max_s", 43200))
+    db = float(a["deadband_c"])
+    over = err < -(db + lift)
+    active = bool(st.get("active"))
+    capped = bool(st.get("capped"))
+    changed = False
+    released = False
+
+    # Ett tak som lösts ut betyder "det här är var bias, inte en brasa".
+    # Da ska episoden INTE oppnas igen forran rummet varit tillbaka i
+    # dödbandet - annars lases inlarningen permanent av en riktig overhettning.
+    if capped and not over:
+        capped = False
+        st = {"active": False, "over_since": None}
+
+    if active:
+        dt = max(0.0, now - float(st.get("ts", now)))
+        st["ts"] = now
+        if over:
+            st["calm"] = 0.0
+            st["peak"] = round(max(float(st.get("peak", room)), room), 2)
+        else:
+            st["calm"] = float(st.get("calm", 0.0)) + dt
+        age = now - float(st["t0"])
+        if float(st["calm"]) >= rel or age >= cap:
+            changed = True
+            released = True
+            active = False
+            capped = capped or age >= cap
+            # t0/peak/room0 behalls pa slappcykeln sa loggraden kan summera
+            st = {"active": False, "over_since": None, "since": now,
+                  "capped": capped, "t0": st.get("t0"),
+                  "peak": st.get("peak"), "room0": st.get("room0")}
+    elif over and not capped:
+        if st.get("over_since") is None:
+            st = {"active": False, "over_since": now}
+        elif now - float(st["over_since"]) >= conf:
+            changed = True
+            active = True
+            st = {"active": True, "t0": float(st["over_since"]),
+                  "ts": now, "room0": round(room, 2),
+                  "peak": round(room, 2), "calm": 0.0}
+    elif not over:
+        st = {"active": False, "over_since": None, "capped": capped}
+
+    # Onsetsfasen (over_since satt men ej bekrattad) pausar ocksa: 30 min av
+    # utebliven inlarning ar gratis, 30 min felaktig inlarning ar det inte.
+    # Efter ett utlöst tak ar `capped` satt men `over_since` tom -> hold blir
+    # False och bias lar igen, vilket ar hela poangen med taket.
+    hold = active or bool(st.get("over_since"))
+    a["kamin"] = st
+    return hold, st, changed, released
+
+
 def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                   tapflow=None, t1_hist=None, mode=None, setpoint_age_s=None,
-                  injector_stale=False):
+                  injector_stale=False, solar_wm2=None):
     """
     REN FUNKTION (testbar utan MQTT/DB): självlärande rumsreglering (är/bör)
     med P-led på felet + lärt bias per köldfaktorband + snabb effekt-innerslinga.
@@ -452,7 +545,14 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                           flow_lh=flow_lh,
                           flow_gate_lh=float(a.get("netfault_flow_lh", 20.0)))
     net_hold = t1_dip is not None
-    event_hold = slope_hold or net_hold
+    # v1.4.0: kamin-/sol-episod pa NIVA (se _kamin_episode). Maste koras
+    # aven nar rummet ligger inom dödbandet (slappfasen), darfor har och
+    # inte efter dödbandsreturen nedan.
+    kamin_hold, kamin_st, kamin_changed, kamin_released = _kamin_episode(
+        a, ar, err, now)
+    event_hold = slope_hold or net_hold or kamin_hold
+    if kamin_changed:      # episoden ska overleva en omstart
+        dirty = True
 
     # v0.22: bias-lärande fryses (a) i shadow - felet kan aldrig stängas när
     # någon annan styr, bias tickade +0,02/15 min monotont (1/12-natten) -
@@ -521,7 +621,12 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                 "flow_lh": flow_lh, "pw_tap": pw_tap, "tapflow": tapflow,
                 "corr_p": 0.0, "slope": slope, "slope_hold": slope_hold,
                 "t1_dip": t1_dip, "net_hold": net_hold,
-                "frozen": frozen, "would_learn": False, "boost": False}, dirty  # dödband
+                "frozen": frozen, "would_learn": False, "boost": False,
+                "kamin": kamin_hold,
+                "kamin_active": bool(kamin_st.get("active")),
+                "kamin_st": kamin_st, "kamin_changed": kamin_changed,
+                "kamin_released": kamin_released,
+                "solar_wm2": solar_wm2}, dirty  # dödband
     corr = max(-mx, min(mx, bias + float(a["k_p"]) * err + corr_p))
     if boost:
         corr = mx          # full fräs tills bromsgränsen nås
@@ -554,6 +659,11 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             "corr_p": round(corr_p, 2), "slope": slope,
             "slope_hold": slope_hold, "t1_dip": t1_dip,
             "net_hold": net_hold, "frozen": frozen,
+            "kamin": kamin_hold,
+            "kamin_active": bool(kamin_st.get("active")),
+            "kamin_st": kamin_st, "kamin_changed": kamin_changed,
+            "kamin_released": kamin_released,
+            "solar_wm2": solar_wm2,
             "would_learn": would_learn, "boost": boost}, dirty
 
 

@@ -41,10 +41,40 @@ draws. If the water meter is missing the 8 kW floor applies alone, and if the
 power meter is missing the flow reading is the only signal left. The
 primary-flow test (`auto.flow_skip_lh`) stays retired after deep-cold radiator
 flow (300–340 l/h) caused an hour of false tap stops. The inner power loop never opposes the room error (direction guard,
-v0.19), and learning is paused during events the radiators cannot explain:
-room-temperature slope beyond `auto.learn_slope_max_c_h` (open window /
-fireplace) and district-heating network faults detected as a T1 dip beyond
-`auto.netfault_drop_c` under the hourly median.
+v0.19), and learning is paused during events the radiators cannot explain.
+
+**Fireplace / sun (v1.4.0) is an episode, not a slope.** The slope test
+(`auto.learn_slope_max_c_h`) only sees the *flank*. Measured on 12–13 Dec:
+the stove was lit around 15:45, the room sat at 24.1–24.75 °C for **12.4 h**
+above the deadband, and the slope during that plateau was ~0. The slope guard
+logged six short windows and paused 3 of 62 learning ticks; bias learned
+−3.00 °C (the negative clip) from an error the injector did not cause.
+With the episode it pauses 46 of 62 and bias moves −0.32 °C. So:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `auto.kamin_lift_c` | 0.6 | room above setpoint + deadband ⇒ outside our control |
+| `auto.kamin_confirm_s` | 1800 | must hold 30 min before the episode opens |
+| `auto.kamin_release_s` | 1800 | released only after 30 min back inside the deadband |
+| `auto.kamin_max_s` | 43200 | 12 h cap — a real overheat must still be learned down |
+| `auto.kamin_solar_wm2` | 15.0 | solar forecast above this just renames the log line to “sol eller kamin/ugn?” |
+
+There is **no `kamin_on` role and no MQTT toggle**. A manual switch can be left
+on (a retained `1` for hours) and then pauses learning for nothing. The
+episode opens and releases itself from the room temperature. The cap matters:
+a real overheat (our bias is too high) never returns to the deadband on its
+own, so after 12 h the episode releases and the bias is learned down as
+normal. A stove returns. It is the time constant, not the slope, that
+separates them.
+
+The solar forecast cannot *detect* the stove. It is global horizontal
+irradiance — 25–50 W/m² in a Borlänge December — which is below the
+±1.5 kW noise of the energy balance, and 12–13 Dec shows a 6 h +1 K
+excursion on a sunny afternoon that is indistinguishable from a second fire.
+But the action is identical either way: the room temperature is not caused by
+our `inject`, so bias must not learn. District-heating network faults are
+still caught by the T1 dip beyond `auto.netfault_drop_c` under the hourly
+median.
 
 
 ---

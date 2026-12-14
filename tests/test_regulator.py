@@ -1222,10 +1222,29 @@ def test_webapp_tuning_page_v021():
 
 
 def test_webapp_new_roles_v021():
-    for role in ("fjv_energy_mwh", "fjv_volume_m3", "fjv_tempdiff_k",
-                 "kamin_on"):
+    for role in ("fjv_energy_mwh", "fjv_volume_m3", "fjv_tempdiff_k"):
         assert role in app.ROLES, role
         assert role in app.CONFIG["topics"]            # backfill via merge
+
+
+def test_kamin_role_is_gone_v140():
+    # v1.4.0: ingen manuell kamin-toggle. En retained "1" kan glommas
+    # kvarlatande i timmar och pausar inlarningen i onodan; episoden kans
+    # igen av rumstemperaturen sjalv (_kamin_episode).
+    assert "kamin_on" not in app.ROLES
+    assert "kamin_on" not in app.CONFIG["topics"]
+    # gamla config.json-kopplingar stadas av prune_stale_roles
+    cfg = {"topics": {"kamin_on": "erik/kamin", "t1_c": "fjv/t1"}}
+    stale = app.prune_stale_roles(cfg)
+    assert "kamin_on" in stale
+    assert "kamin_on" not in cfg["topics"]
+    assert cfg["topics"]["t1_c"] == "fjv/t1"
+    # och HA-exemplet ska inte langre lara ut en knapp
+    from pathlib import Path
+    root = Path(app.__file__).resolve().parent
+    yaml = (root / "examples" / "ha_extras.yaml").read_text()
+    assert "input_boolean" not in yaml
+    assert "erik/kamin" not in yaml
 
 
 def test_energy_hour_delta_v021():
@@ -2212,3 +2231,121 @@ def test_power_tap_kw_migrates_from_backup_key_v130():
         assert loaded["auto"]["power_tap_kw"] == 20.0
     finally:
         app.CONFIG_PATH = old_path
+
+
+# ---------------------------------------------------------------------------
+# v1.4.0: kamin-/sol-episod på NIVÅ (ingen toggle, ingen lutningströskel)
+#
+# Mätt på Do6LmxBv 7-13/12: brasan 12-12 ~15:45 höll rummet 24,1-24,75 C i
+# 12,4 h medan lutningen i platån var ~0. Lutningsvakten pausade 3 av 62
+# lärticks och bias lärde -3,00 C (klippet). Episoden pausar 46 av 62 -> -0,32.
+# ---------------------------------------------------------------------------
+
+def _kamin_step(a, room, now, step=30.0, kold=-5.0, solar=None, last=(0.0,)):
+    """Kör en cykel; returnerar (reg, ny last_learn)."""
+    now = now + step
+    reg, _ = app.auto_regulate(a, (now, room), [], kold, 3.0, None,
+                               now, last[0], solar_wm2=solar)
+    if reg is not None and reg.get("learned"):
+        last = [reg["learn_ts"]]
+    return reg, now
+
+
+def _run(a, rooms, start=1_000_000.0, step=30.0, solar=None):
+    """rooms = [(minuter, temp), ...] -> (reg-poster, sluttid)."""
+    last = [0.0]
+    now = start
+    out = []
+    for minutes, temp in rooms:
+        for _ in range(int(minutes * 60 / step)):
+            reg, now = _kamin_step(a, temp, now, step=step,
+                                   solar=solar, last=last)
+            out.append(reg)
+    return out, now
+
+
+def test_kamin_episode_opens_on_plateau_not_slope_v140():
+    """Platån är det som kostar pengar: rummet ligger still 1,6 K över börvärde.
+    Lutningen är ~0, så lutningsvakten släpper - episoden ska inte."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(10, 24.1), (30, 24.1)])
+    # pausad fran första överprovet (onsetsfasen), men episoden öppnas först
+    # efter kamin_confirm_s
+    assert regs[0]["kamin"] is True
+    assert not any(r["kamin_active"] for r in regs[:50])
+    assert regs[-1]["kamin_active"] is True
+    assert [r["kamin_changed"] for r in regs].count(True) == 1
+    # och lutningen var verkligen noll hela tiden
+    assert all(r["slope"] is None or abs(r["slope"]) < 0.3 for r in regs)
+
+
+def test_kamin_plateau_learns_nothing_v140():
+    """12 h platå: ingen enda lärticks får gå igenom, bandminnet orört."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(8 * 60, 24.1)])
+    ticks = [r for r in regs if abs(r["err"]) > 0.3]
+    assert len(ticks) > 40                              # 8 h / 15 min
+    assert not any(r["learned"] for r in regs)
+    assert a["bands"] == {}
+    assert regs[-1]["kamin_active"] is True             # håller hela tiden
+
+
+def test_kamin_episode_releases_after_calm_v140():
+    """Brasan slocknar: rummet går tillbaka in i dödbandet -> episoden släpps
+    först efter kamin_release_s, och bandminnet är fortfarande orört."""
+    a = _auto(setpoint_c=22.5)
+    hot, t_end = _run(a, [(60, 24.1)])
+    assert hot[-1]["kamin_active"] is True
+    calm, _ = _run(a, [(35, 22.4)], start=t_end)
+    assert any(r["kamin_released"] for r in calm)
+    rel = [r for r in calm if r["kamin_released"]][0]
+    assert rel["kamin"] is False
+    assert rel["kamin_st"]["peak"] >= 24.0              # toppen finns kvar
+    assert a["bands"] == {}
+
+
+def test_kamin_never_opens_during_normal_recovery_v140():
+    """Ett vanligt börvärdesteg (huset under mål, stiger) får inte öppna
+    episoden - annars pausas inlärningen varje gång vi värmer huset."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(120, 20.5)])
+    assert not any(r["kamin"] for r in regs)
+
+
+def test_kamin_episode_has_a_cap_v140():
+    """En riktig överhettning går aldrig tillbaka själv. Efter kamin_max_s
+    ska episoden släppas så bias kan läras ned som vanligt."""
+    a = _auto(setpoint_c=22.5, kamin_max_s=3600)
+    regs, _ = _run(a, [(180, 24.5)])
+    assert any(r["kamin_active"] for r in regs)
+    assert any(r["kamin_released"] for r in regs)
+    assert regs[-1]["kamin_active"] is False
+    assert regs[-1]["kamin"] is False           # taket => inlärningen släpps
+    assert any(r["learned"] for r in regs)      # ...och bias får lära ned
+
+
+def test_kamin_episode_survives_restart_v140():
+    """Episoden ligger i a['kamin'] och följer med config.json -> en omstart
+    mitt i brasan börjar inte om med 30 min bekräftelse."""
+    a = _auto(setpoint_c=22.5)
+    _run(a, [(40, 24.1)])
+    assert a["kamin"]["active"] is True
+    t0 = a["kamin"]["t0"]
+    reg, _ = app.auto_regulate(a, (1_010_000.0, 24.1), [], -5.0, 3.0, None,
+                               1_010_000.0, 0.0)
+    assert reg["kamin_active"] is True
+    assert a["kamin"]["t0"] == t0
+
+
+def test_kamin_uses_the_solar_forecast_as_a_label_v140():
+    """Prognosen är global horisontalstrålning, 25-50 W/m2 i december: den
+    kan inte vara detektorn, men den ska namnge orsaken i loggen."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(40, 24.1)], solar=42.0)
+    opened = [r for r in regs if r["kamin_changed"] and r["kamin_active"]][0]
+    assert opened["solar_wm2"] == 42.0
+    assert float(a["kamin_solar_wm2"]) < 42.0         # => "sol?"-etiketten
+    b = _auto(setpoint_c=22.5)
+    nn, _ = _run(b, [(40, 24.1)], solar=0.0)
+    opened2 = [r for r in nn if r["kamin_changed"] and r["kamin_active"]][0]
+    assert float(opened2["solar_wm2"]) < 15.0         # => "kamin/ugn?"
