@@ -550,3 +550,11 @@ och som tar bort de sätt den kunde ljuga på.
 - 3 nya tester: uppdelningens matematik (att delarna summerar till influence),
   att vindtermen ensam kan forklara de 8 graderna (och hur den skalas med
   `koldfaktor_gain`), samt att Hem-sidan visar termerna.
+
+- v1.6.2: den gamla lutningsraden håller tyst när en kamin-/sol-episod är
+  öppen. 14/12-logen visade "inlärning pausad: kamin/ugn? rumstemp stiger mer
+  än 0.3 C/h" tre gånger på 53 minuter (06:47, 07:30, 07:40) — tre separata
+  utslag, för nyckeln "slope" rensas varje gång vakten släpper. Det var ren
+  loggbrus: i shadow-läge är `bias` redan fryst, och `balanseffekten` lärde
+  inte heller (fel +0,4 C, utanför dödbandet). Nu finns en rad när episoden
+  öppnas och en när den släpps.

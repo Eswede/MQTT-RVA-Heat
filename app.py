@@ -1378,6 +1378,15 @@ def control_loop():
                                f"{a.get('netfault_drop_c', 5.0)} C under "
                                "timmedian - bias och balanseffekt lär inte "
                                "under felet")
+                elif reg.get("kamin"):
+                    # v1.6.2: episoden har en egen rad (öppnas/släpps). Den
+                    # gamla lutningsraden får inte skriva över den - i v1.3.0
+                    # kunde den logga "kamin/ugn?" tre gånger på 53 minuter
+                    # (14/12 06:47, 07:30, 07:40) eftersom nyckeln "slope"
+                    # rensas varje gång vakten släpper. Ren loggbrus. Vi
+                    # nollar nyckeln så nästa riktiga lutningshändelse loggas.
+                    with _log_lock:
+                        _log_states.pop("slope", None)
                 elif reg.get("slope_hold"):
                     # VÄRDESTABILT meddelande (slope varierar varje cykel);
                     # ny rad först om riktningen växlar fallande/stigande.

@@ -2700,3 +2700,17 @@ def test_influence_parts_are_shown_on_the_dashboard_v161():
         app._state["influence_c"] = saved_inf
         app._state["last_reg"] = saved_last
         app.CONFIG["mqtt"]["host"] = ""
+
+
+def test_the_old_slope_line_does_not_upstage_the_episode_v162():
+    """14/12-logen: "kamin/ugn? rumstemp stiger mer än 0.3 C/h" tre gånger på
+    53 minuter (06:47, 07:30, 07:40) - tre separata utslag av lutningsvakten,
+    för nyckeln "slope" rensas varje gång den släpper. Med episoden finns en
+    egen rad och lutningsraden ska hålla tyst under tiden."""
+    src = inspect.getsource(app.control_loop)
+    i_kam = src.index('elif reg.get("kamin"):')
+    i_slope = src.index('elif reg.get("slope_hold"):')
+    assert i_kam < i_slope                       # kamin grenar före slope
+    block = src[i_kam:i_slope]
+    assert "_log_states.pop(\"slope\", None)" in block
+    assert "log_change(\"slope\"" not in block
