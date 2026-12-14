@@ -2260,11 +2260,17 @@ def dashboard():
         reg_status = commission
 
     auto_on = (a.get("enabled") == "on")
-    # chip-text: shadow-läget styr inget fysiskt - det SKALL synas
+    # chip-text: shadow-läget styr inget fysiskt - det SKALL synas.
+    # v1.7.3: "Inlärning PÅ (shadow)" lovade mer än den höll. Med
+    # learn_in_shadow "off" lär bias INGENTING (bias_hold = shadow_freeze),
+    # k_upp lär ingenting (kräver mode == active) och bara balanseffekten
+    # lär vidare. Etiketten säger nu vad som faktiskt händer.
+    learn_in_shadow = str(a.get("learn_in_shadow", "off")) == "on"
     if not auto_on:
         auto_lbl = "Inlärning AV"
     elif CONFIG["injector"]["mode"] == "shadow":
-        auto_lbl = "Inlärning PÅ (shadow)"
+        auto_lbl = ("Inlärning PÅ (shadow: allt lär)" if learn_in_shadow
+                    else "Shadow: bara balanseffekten lär")
     else:
         auto_lbl = "Reglering PÅ (active)"
 
