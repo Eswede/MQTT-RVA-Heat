@@ -1923,7 +1923,6 @@ def spark_svg(seconds=86400, link=None):
     return html
 
 
-@app.get("/", response_class=HTMLResponse)
 def ingangar_rows():
     """MQTT-ingångstabellen (roll, värde, senast, topic + diagnos). Visas
     överst på Topics-sidan - det är ett verktyg för att verifiera
@@ -1944,6 +1943,7 @@ def ingangar_rows():
     return rows
 
 
+@app.get("/", response_class=HTMLResponse)
 def dashboard():
     if not CONFIG["mqtt"]["host"]:
         return RedirectResponse("/setup")
