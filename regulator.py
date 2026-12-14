@@ -11,6 +11,7 @@ kräver explicit p här; app.py har en wrapper som defaultar till CONFIG.
 """
 
 import json
+import math
 import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -168,6 +169,48 @@ def compute_inject(ute, w=None, p=None):
     inject += ute
     inject = clip_inject(inject, p)
     return inject, round(inject - ute, 2)
+
+
+def _band_key(x):
+    """Bandnyckel sa den matchar hur minnet skrivs (str(int(band)))."""
+    x = float(x)
+    return str(int(x)) if abs(x - round(x)) < 1e-9 else str(round(x, 3))
+
+
+def _band_value(bands, key):
+    try:
+        return float((bands or {}).get(key, 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _bias_at(bands, kold, size):
+    """Linjart interpolerad bandkorrigering (v1.5.0).
+
+    Minnet lagras per band med nyckeln = bandets undre grans. Uppslaget var
+    tidigare en stegfunktion: kold -5,1 gav band -10:s varde och kold -4,9
+    band -5:s. Det ar ett HOPP i korrigeringen vid varje bandgrans - och
+    minnet har mangdubbelt P-ledets auktoritet (k_p 0,5 mot upp till 10 K
+    bias), sa en natt som driver over -5,0 C far framledningen att hoppa
+    flera grader. Nu interpoleras linjart mellan bandets undre grans och
+    nasta bands: vardet vid kold ar en blandning av de tva, och kurvan ar
+    kontinuerlig over granserna. Vid frac = 0 returneras bandets eget varde,
+    sa allt som lagras pa en exakt bandgrans ar oforandrat.
+    """
+    try:
+        size = float(size)
+        kold = float(kold)
+    except (TypeError, ValueError):
+        return 0.0
+    if size <= 0:
+        return 0.0
+    lo = math.floor(kold / size) * size
+    frac = (kold - lo) / size
+    v0 = _band_value(bands, _band_key(lo))
+    if frac < 1e-9:
+        return v0
+    v1 = _band_value(bands, _band_key(lo + size))
+    return v0 * (1.0 - frac) + v1 * frac
 
 
 def _slope_c_h(hist, now, window_s):
@@ -499,7 +542,9 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
     err = bor - ar          # positivt = för kallt = behöver MER värme
     band = int(kold // int(a["band_size"])) * int(a["band_size"])
     key = str(band)
-    bias = float(a["bands"].get(key, 0.0))
+    # v1.5.0: interpolerat uppslag (se _bias_at). key ar fortfarande bandet
+    # som SKRIVS vid inlarning; bias ar det varde som GALLER har och nu.
+    bias = round(_bias_at(a["bands"], kold, a["band_size"]), 3)
     mx = float(a["max_correction_c"])
     dirty = False
     hold = abs(err) <= float(a["deadband_c"])
@@ -623,7 +668,8 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                 "new_bias": round(bias, 3), "learned": False,
                 "learn_ts": last_learn, "hold": True, "pw": pw,
                 "flow_lh": flow_lh, "pw_tap": pw_tap, "tapflow": tapflow,
-                "corr_p": 0.0, "slope": slope, "slope_hold": slope_hold,
+                "corr_p": 0.0, "kamin_corr": 0.0,
+                "slope": slope, "slope_hold": slope_hold,
                 "t1_dip": t1_dip, "net_hold": net_hold,
                 "frozen": frozen, "would_learn": False, "boost": False,
                 "kamin": kamin_hold,
@@ -631,12 +677,29 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                 "kamin_st": kamin_st, "kamin_changed": kamin_changed,
                 "kamin_released": kamin_released,
                 "solar_wm2": solar_wm2}, dirty  # dödband
-    corr = max(-mx, min(mx, bias + float(a["k_p"]) * err + corr_p))
+    raw = bias + float(a["k_p"]) * err + corr_p
+    corr = max(-mx, min(mx, raw))
+    # v1.5.0: KAMIN-UTSLAG. Rumstemperaturen ar inte var nar en episod ar
+    # oppen (se _kamin_episode), sa da ska vi inte smyga med k_p - vi ska
+    # backa ordentligt. Ngenic tog 19 K framledning under brasan 12/12
+    # (TVw 38 -> 19 C, primarflodet 180 -> 14 l/h); med k_p 0,5 hade vi tagit
+    # 1 K. Utslaget gar UTANFOR bias, sa det kan aldrig laras in och det
+    # forsvinner nar episoden slapps.
+    kamin_corr = 0.0
+    if kamin_hold and ar > bor:
+        kamin_corr = -min(mx, max(0.0, float(a.get("kamin_deflect_gain", 5.0))
+                                  * (ar - bor)))
+        corr = min(corr, kamin_corr)
     if boost:
         corr = mx          # full fräs tills bromsgränsen nås
     new_bias = bias
     learned = False
-    if due and not event_hold and not bias_hold:
+    # v1.5.0: ANTI-WINDUP. Stod bias-larandet nar korrigeringen redan star
+    # pa taket i fel riktning? Da ar ytterligare integrering bara en skuld
+    # som ska betalas tillbaka senare (och med 10 K tak ar skulden stor).
+    saturated = ((raw >= mx - 1e-9 and err > 0)
+                 or (raw <= -mx + 1e-9 and err < 0))
+    if due and not event_hold and not bias_hold and not saturated:
         new_bias = max(-mx, min(mx, bias + float(a["learn_rate"]) * err))
         a["bands"][key] = round(new_bias, 3)
         learned = True
@@ -660,7 +723,8 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             "new_bias": round(new_bias, 3), "learned": learned,
             "learn_ts": last_learn, "pw": pw, "flow_lh": flow_lh,
             "pw_tap": pw_tap, "tapflow": tapflow,
-            "corr_p": round(corr_p, 2), "slope": slope,
+            "corr_p": round(corr_p, 2), "kamin_corr": round(kamin_corr, 2),
+            "slope": slope,
             "slope_hold": slope_hold, "t1_dip": t1_dip,
             "net_hold": net_hold, "frozen": frozen,
             "kamin": kamin_hold,

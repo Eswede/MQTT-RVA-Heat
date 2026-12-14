@@ -40,6 +40,7 @@ from regulator import (  # noqa: F401 - publika via app.*
                        parse_esp32_status, ESP32_STATUS_MAX_AGE_S,
                        injector_stale, esp32_chip, clip_inject, _slope_c_h,
                        _t1_netfault, _parse_next_target, _next_deadline_ts,
+                       _bias_at, _band_key, _band_value,
                        _k_upp_for, learn_k_upp, evaluate_next_target,
                        auto_regulate, apply_regulation)
 from regulator import compute_inject as _compute_inject
@@ -196,6 +197,12 @@ DEFAULT_CONFIG = {
         "kamin_release_s": 1800,    # släpps först när rummet legat i dödbandet 30 min
         "kamin_max_s": 43200,       # 12 h tak: en riktig överhettning ska läras ned
         "kamin_solar_wm2": 15.0,    # solprognos över detta => etiketten "sol?" i loggen
+        # v1.5.0: hur hårt vi backar UNDER en episod. Rumstemperaturen är inte
+        # vår då, så vi ska inte smyga med k_p 0,5 - Ngenic tog 19 K
+        # framledning under brasan 12/12 (TVw 38 -> 19 C, flöde 180 -> 14 l/h).
+        # corr = -min(max_correction_c, gain * (rum - börvärde)): 1,7 K över
+        # börvärde ger -8,5 K. Utslaget går UTANFÖR bias och kan inte läras in.
+        "kamin_deflect_gain": 5.0,
         # v0.22 (efter 12°-testet 1/12): bias-frys i shadow + settle-frys,
         # flödesgaterad nätfelsvakt, delad tapp-backup (se changelog ovan).
         "learn_in_shadow": "off",   # "off" = bias lär inte i shadow (felet kan inte stängas)
@@ -2486,6 +2493,11 @@ def bands_and_status():
                    else '')
                 + (', tappstopp: regleringen pausad' if lg.get("pw_tap")
                    else '')
+                + (f', kamin/sol-episod: backar {lg["kamin_corr"]} °C'
+                   if lg.get("kamin_corr") else '')
+                + (f', auktoritet ±{a.get("max_correction_c", 3.0)} °C'
+                   f' (≈ ±{round(float(a.get("max_correction_c", 3.0)) * 0.75 * 1.30, 1)}'
+                   ' °C framledning)')
                 + '.</p>')
     return out
 

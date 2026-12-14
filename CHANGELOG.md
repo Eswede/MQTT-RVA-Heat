@@ -453,3 +453,38 @@ v0.25 (efter kodgranskning, punkt 1):
 - `test_persistent_cold_band_converges_and_clips` uppdaterad: den kunde
   tidigare bara se det gamla 3,0-taket. Nu verifieras både att bias tar sig
   förbi 3,0 **och** att klamningen fungerar när taket sätts lågt.
+
+## v1.5.0 (2026-12-14)
+Tre saker som gör att regulatorn kan använda den auktoritet v1.4.1 gav den —
+och som tar bort de sätt den kunde ljuga på.
+
+- **INTERPOLERAT BANDMINNE.** Uppslaget var `bias = bands[int(kold // 5) * 5]`,
+  en stegfunktion: `kold` −5,1 gav band −10:s värde och −4,9 gav band −5:s.
+  Det är ett **hopp** i korrigeringen vid varje bandgräns, och minnet har
+  mångdubbelt P-ledets auktoritet (`k_p` 0,5 mot upp till 10 K bias) — en natt
+  som driver över −5,0 °C fick framledningen att hoppa flera grader. Nu
+  interpoleras linjärt mellan bandets undre gräns och nästa bands
+  (`_bias_at`), så kurvan är kontinuerlig över gränserna. Vid `frac = 0`
+  returneras bandets eget värde, så allt som ligger exakt på en bandgräns är
+  oförändrat. Utanför det inlärda området trappas det ned mot 0 (okänt band =
+  ingen inlärd korrigering).
+- **ANTI-WINDUP.** Står korrigeringen redan på taket i den riktning felet
+  pekar slutar `bias` att integrera. Förut klipptes den bara, vilket med 10 K
+  tak betyder att varje extra steg under en lång avvikelse blir en skuld som
+  ska betalas tillbaka i veckor. Nu stannar den där den kan göra nytta.
+- **KAMIN-UTSLAG (`kamin_deflect_gain`, 5,0).** Under en kamin-/sol-episod är
+  rumstemperaturen inte vår. Då räcker det inte att pausa inlärningen — vi
+  måste också **backa**. Med `k_p` 0,5 gav 1,7 K över börvärde 1 K
+  korrigering; Ngenic tog 19 K framledning under brasan 12/12 (TVw 38 → 19 °C,
+  primärflödet 180 → 14 l/h). Nu ger episoden
+  `corr = −min(tak, 5,0 · (rum − börvärde))`, alltså **−8,5 K** vid 1,7 K över.
+  Utslaget går **utanför** `bias`, kan aldrig läras in, och försvinner när
+  episoden släpps.
+- Styrning-sidan visar nu episodens utslag och auktoriteten räknad hela vägen
+  till framledning (`±10 °C ≈ ±9,8 °C framledning`), så man ser vad taket
+  betyder i praktiken.
+- 6 nya tester: bandminnets kontinuitet över gränsen (inkl. `frac = 0`,
+  halvvägsvärden och nedtrappning utanför tabellen), interpoleringen genom
+  `auto_regulate`, kamin-utslaget (storlek, frigöring, tak, att det aldrig
+  värmer) och anti-windup i båda riktningarna. Tre befintliga tester
+  uppdaterade där den gamla klippningen nu ersatts av anti-windup.

@@ -442,12 +442,31 @@ def test_bias_learning_rate_and_interval():
 
 
 def test_bias_clipped_at_max_correction():
-    a = _auto(setpoint_c=21.5, max_correction_c=0.1)
+    # k_p=0 sa anti-windupen inte kan gripa in: da ar det ren klamning
+    a = _auto(setpoint_c=21.5, max_correction_c=0.1, k_p=0.0)
     a["bands"]["-5"] = 0.09
     now = time.time()
     hist = [(now - 1700, 20.0), (now - 60, 20.0)]
     reg, _ = app.auto_regulate(a, (now, 20.0), hist, -5.0, None, None, now, 0)
     assert a["bands"]["-5"] == 0.1                # klippt
+
+
+def test_bias_does_not_wind_past_the_ceiling_v150():
+    """v1.5.0 anti-windup: star korrigeringen redan pa taket i den riktning
+    felet pekar ska bias sluta integrera. Annars ar varje extra steg en skuld
+    som ska betalas tillbaka - och med 10 K tak ar skulden stor."""
+    a = _auto(setpoint_c=21.5, max_correction_c=0.1)   # k_p 0.5, err 1.5
+    a["bands"]["-5"] = 0.09
+    now = time.time()
+    hist = [(now - 1700, 20.0), (now - 60, 20.0)]
+    reg, _ = app.auto_regulate(a, (now, 20.0), hist, -5.0, None, None, now, 0)
+    assert reg["learned"] is False                # mattad => ingen integrering
+    assert a["bands"]["-5"] == 0.09               # orord, inte uppblasst till 0.1
+    # och i andra riktningen (rummet for varmt, korrigeringen i botten) likasa
+    b = _auto(setpoint_c=23.5, max_correction_c=0.1)
+    b["bands"]["-5"] = -0.09
+    reg2, _ = app.auto_regulate(b, (now, 24.0), hist, -5.0, None, None, now, 0)
+    assert reg2["learned"] is False and b["bands"]["-5"] == -0.09
 
 
 def test_p_bal_ema_learning_and_dirty():
@@ -666,7 +685,9 @@ def test_persistent_cold_band_converges_and_clips():
                                     -5.0, None, None, now, last_learn)
         last_learn = regb["learn_ts"]
     assert regb["corr"] == 2.0              # klippt vid max_correction_c
-    assert b["bands"]["-5"] == 2.0
+    # v1.5.0: anti-windupen stoppar bias innan den nar taket (k_p tog resten)
+    assert b["bands"]["-5"] < 2.0
+    assert regb["learned"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -2391,12 +2412,15 @@ def test_authority_is_ten_degrees_v141():
 def test_total_authority_is_reached_by_bias_not_by_k_p_v141():
     """Taket är inte styrkan: med k_p 0,5 ger 2 K fel bara 1 K. Det är bias
     (den långsamma inlärningen) som tar korrigeringen till taket."""
+    # rum 23,0 med börvärde 22,5 ligger UNDER kamin-tröskeln (0,9 K över),
+    # så här ar det bara P-ledet som verkar
     a = _auto(setpoint_c=22.5)
     now = 1_000_000.0
-    reg, _ = app.auto_regulate(a, (now, 24.5), [(now - 1500, 24.5)],
+    reg, _ = app.auto_regulate(a, (now, 23.0), [(now - 1500, 23.0)],
                                -5.0, 3.0, None, now, 0.0)
-    assert reg["err"] == -2.0
-    assert reg["corr"] == -1.0          # bara k_p, bias är 0
+    assert reg["err"] == -0.5
+    assert reg["kamin_corr"] == 0.0
+    assert reg["corr"] == -0.25         # bara k_p, bias är 0
 
 
 def test_power_loop_keeps_its_own_ceiling_v141():
@@ -2433,3 +2457,84 @@ def test_max_correction_migrates_from_the_old_default_v141():
             assert app.load_config()["auto"]["max_correction_c"] == want, old
         finally:
             app.CONFIG_PATH = old_path
+
+
+# ---------------------------------------------------------------------------
+# v1.5.0: interpolerat bandminne, anti-windup och kamin-utslag
+# ---------------------------------------------------------------------------
+
+def test_band_memory_is_continuous_v150():
+    """Stegfunktionen int(kold // 5)*5 gav ett HOPP i korrigeringen vid varje
+    bandgräns. Minnet har mångdubbelt P-ledets auktoritet, så en natt som
+    driver över -5,0 C fick framledningen att hoppa. Nu interpoleras det."""
+    bands = {"-10": 0.0, "-5": 2.0, "0": 4.0}
+    f = app._bias_at
+    assert f(bands, -5.0, 5) == 2.0            # exakt på bandgränsen: oförändrat
+    assert f(bands, -10.0, 5) == 0.0
+    assert f(bands, 0.0, 5) == 4.0
+    assert f(bands, -7.5, 5) == 1.0            # halvvägs mellan -10 och -5
+    assert f(bands, -2.5, 5) == 3.0            # halvvägs mellan -5 och 0
+    # kontinuerligt över gränsen -5,0 (det var här hoppet satt)
+    just_over = f(bands, -5.001, 5)
+    just_under = f(bands, -4.999, 5)
+    assert abs(just_over - just_under) < 0.01
+    # utanför det inlärda området trappas det ned mot 0 (okänt band = ingen
+    # inlärd korrigering), inte ett hack upp till sista värdet
+    assert f(bands, 5.0, 5) == 0.0
+    assert f(bands, -15.0, 5) == 0.0
+    assert f(bands, 40.0, 5) == 0.0
+    assert f(bands, 2.5, 5) == 2.0             # halvvägs 4 -> 0
+    # trasig indata ger 0, inte krasch
+    assert f({}, None, 5) == 0.0
+    assert f({"-5": "x"}, -5.0, 5) == 0.0
+
+
+def test_band_memory_interpolates_through_auto_regulate_v150():
+    a = _auto(setpoint_c=22.5)
+    a["bands"] = {"-10": 0.0, "-5": 2.0}
+    now = 1_000_000.0
+    # kold -7,5 => halvvägs => bias 1,0 (var 2,0 med stegfunktionen)
+    reg, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                               -7.5, None, None, now, 0.0)
+    assert reg["bias"] == 1.0
+
+
+def test_kamin_episode_deflects_the_heating_hard_v150():
+    """Under en episod är rumstemperaturen inte vår. Då ska vi inte smyga med
+    k_p 0,5 (1 K) utan backa ordentligt - Ngenic tog 19 K framledning."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(60, 24.2)])
+    reg = regs[-1]
+    assert reg["kamin_active"] is True
+    # 1,7 K över börvärde * 5,0 = -8,5 K, inte -0,85
+    assert reg["kamin_corr"] == -8.5
+    assert reg["corr"] == -8.5
+    assert reg["kamin_active"]
+    # och det går UTANFÖR bias: bandminnet är orört
+    assert a["bands"] == {}
+
+
+def test_kamin_deflection_releases_with_the_episode_v150():
+    a = _auto(setpoint_c=22.5)
+    hot, t_end = _run(a, [(60, 24.2)])
+    assert hot[-1]["kamin_corr"] == -8.5
+    calm, _ = _run(a, [(35, 22.4)], start=t_end)
+    assert calm[-1]["kamin_corr"] == 0.0        # utslaget borta
+    assert calm[-1]["corr"] == 0.0              # bara bias, som är 0
+    assert a["bands"] == {}
+
+
+def test_kamin_deflection_is_capped_by_the_ceiling_v150():
+    """3 K över börvärde * 5,0 = -15 K ska klippas mot max_correction_c."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(60, 25.5)])
+    assert regs[-1]["kamin_corr"] == -10.0
+    assert regs[-1]["corr"] == -10.0
+
+
+def test_kamin_deflection_never_heats_v150():
+    """Utslaget får bara minska värmen, aldrig öka den."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(60, 24.2)])
+    assert all(r["kamin_corr"] <= 0.0 for r in regs)
+    assert all(r["corr"] <= 0.0 for r in regs)

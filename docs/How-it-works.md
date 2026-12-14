@@ -95,6 +95,39 @@ Two things follow, and they are easy to confuse:
 `auto.max_power_correction_c` (3.0 K) is separate on purpose: the inner power
 loop works in minutes, not hours, and must not inherit the new 10 K.
 
+### What the regulator must not get wrong (v1.5.0)
+
+Three properties, each measured on the 7-13 Dec series:
+
+**The memory must be continuous.** Band lookup used to be
+`bands[int(kold // 5) * 5]` - a step function. `kold` -5.1 took band -10's
+value and -4.9 took band -5's, so every band boundary was a **jump** in the
+correction. With `k_p = 0.5` against up to 10 K of memory, a night drifting
+across -5.0 C could step the supply temperature several degrees. `_bias_at`
+now interpolates linearly between the band's lower edge and the next band, so
+the curve is continuous; at `frac = 0` it returns the band's own value, so
+anything stored exactly on a boundary is unchanged. Outside the learned range
+it tapers toward 0 (unknown band = no learned correction).
+
+**The integrator must not wind.** If the correction already sits on the
+ceiling in the direction the error points, `bias` stops integrating. Clipping
+alone - the old behaviour - means every extra tick during a long excursion is
+a debt to be repaid over weeks once the ceiling goes to 10 K.
+
+**A disturbance needs a real response, not a pause.** Pausing learning during
+a fireplace episode is necessary but not sufficient: with `k_p = 0.5` a 1.7 K
+overshoot asks for 1 K. Ngenic took 19 K of supply temperature. So while an
+episode is open the regulator deflects:
+
+```
+corr = -min(max_correction_c, kamin_deflect_gain x (ar - bor))
+```
+
+with `auto.kamin_deflect_gain = 5.0`, i.e. **-8.5 K** at 1.7 K over setpoint,
+capped at the ceiling. The deflection sits **outside** `bias`, so it can never
+be learned and it disappears the moment the episode releases. It only ever
+reduces heating, never increases it.
+
 The solar forecast cannot *detect* the stove. It is global horizontal
 irradiance — 25–50 W/m² in a Borlänge December — which is below the
 ±1.5 kW noise of the energy balance, and 12–13 Dec shows a 6 h +1 K
