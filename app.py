@@ -41,6 +41,7 @@ from regulator import (  # noqa: F401 - publika via app.*
                        injector_stale, esp32_chip, clip_inject, _slope_c_h,
                        _t1_netfault, _parse_next_target, _next_deadline_ts,
                        _bias_at, _band_key, _band_value, commission_curve,
+                       compute_inject_parts,
                        _k_upp_for, learn_k_upp, evaluate_next_target,
                        auto_regulate, apply_regulation)
 from regulator import compute_inject as _compute_inject
@@ -399,6 +400,7 @@ _state = {
     "mqtt_error": "",
     "inject_c": None,
     "influence_c": None,
+    "inject_parts": None,
     "last_calc": 0,
     "last_weather_ok": 0,
     "weather_stale": False,
@@ -1262,7 +1264,8 @@ def control_loop():
 
             ute_now = current_ute()
             p = CONFIG["injector"]
-            inject_c, influence_c = compute_inject(ute_now, w, p)
+            inject_c, influence_c, inject_parts = compute_inject_parts(
+                ute_now, w, p)
 
             # Regulatorn: ren funktion, all historik skickas som argument.
             a = CONFIG["auto"]
@@ -1455,10 +1458,17 @@ def control_loop():
                 with _lock:
                     _state["inject_c"] = inject_c
                     _state["influence_c"] = influence_c
+                    _state["inject_parts"] = inject_parts
                     _state["last_calc"] = time.time()
                 if publish_on:
                     client.publish(T("inject/temp_c"), inject_c,
                                    retain=True, qos=1)
+                    # v1.6.1: delposterna ut som JSON sa de gar att grafa i HA
+                    # (influence sjalv sager inget om VILKEN term som drog).
+                    if inject_parts:
+                        client.publish(T("inject/parts"), json.dumps(
+                            inject_parts, ensure_ascii=False),
+                            retain=True, qos=1)
                     client.publish(T("influence/c"), influence_c,
                                    retain=True, qos=1)
                 client.publish(T("mode"), CONFIG["injector"]["mode"],
@@ -2178,7 +2188,9 @@ def dashboard():
                          if lg.get("pw") is not None else '')
                       + (', tappstopp: regleringen pausad'
                          if lg.get("pw_tap") else '')
-                      + '.</span></div>') + commission
+                      + '.</span>'
+                      + _influence_parts_html()
+                      + '</div>') + commission
     else:
         reg_status = commission
 
@@ -2550,6 +2562,39 @@ def bands_and_status():
                    ' °C framledning)')
                 + '.</p>')
     return out
+
+
+def _influence_parts_html():
+    """v1.6.1: dela upp influence i sina bestandsdelar.
+
+    Influence ar INTE regulatorns korrigering. Den ar summan av offset, vind,
+    sol, prognos och -corr, och det gar inte att se av siffran ensam om en
+    stor influence ar vinden eller regulatorn. Matt 8-13/12: |influence| var
+    over 3 K 41 % av tiden och nadde 8,1 K - men corr var klippt vid 3.
+    """
+    parts = _state.get("inject_parts")
+    if not parts:
+        return ""
+    try:
+        corr = float((_state.get("last_reg") or {}).get("corr") or 0.0)
+    except (TypeError, ValueError):
+        corr = 0.0
+    bits = []
+    for key, lbl in (("offset", "offset"), ("vind", "vind"),
+                     ("sol", "sol"), ("prognos", "prognos")):
+        try:
+            v = float(parts.get(key) or 0.0)
+        except (TypeError, ValueError):
+            v = 0.0
+        if abs(v) >= 0.05:
+            bits.append(f"{lbl} {v:+.2f}")
+    if abs(corr) >= 0.05:
+        bits.append(f"regulator {(-corr):+.2f}")
+    if not bits:
+        return '<span class="muted">influence = 0 (ingen term aktiv)</span>'
+    return ('<span class="muted">influence = '
+            + " + ".join(bits).replace("+ -", "&minus; ")
+            + f" = {(_state.get('influence_c') or 0.0):+.2f} °C</span>")
 
 
 @app.get("/tuning", response_class=HTMLResponse)

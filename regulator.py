@@ -131,10 +131,19 @@ def clip_inject(v, p):
 
 
 def compute_inject(ute, w=None, p=None):
+    """Inject = ute + offset + koldfaktorterm + solterm + prognosterm, klippt.
+    Tunn wrapper runt compute_inject_parts som bara ger de tva forsta vardena
+    (bakåtkompatibelt for alla anropare och tester)."""
+    inject, influence, _parts = compute_inject_parts(ute, w, p)
+    return inject, influence
+
+
+def compute_inject_parts(ute, w=None, p=None):
     """
     REN FUNKTION (testbar utan MQTT/DB): Inject = ute + offset +
-    koldfaktorterm + solterm + prognosterm, klippt.
-      ute: verklig utetemp (None => None, None)
+    koldfaktorterm + solterm + prognosterm, klippt. Returnerar aven
+    (inject, influence, delar) dar delar ar varje terms bidrag.
+      ute: verklig utetemp (None => None, None, None)
       w:   väder-dict (koldfaktor_c, solar_wm2, forecast_drop_c)
       p:   injector-config (offset_c, *_gain, min/max)
     Med default (alla gains = 0, offset = 0) blir Inject = ute, dvs
@@ -142,10 +151,12 @@ def compute_inject(ute, w=None, p=None):
     OBS tecknet: HÖGRE inject = fejkad VARMARE ute = MINDRE värme till huset.
     """
     if ute is None:
-        return None, None
+        return None, None, None
     w = w or {}
     if p is None:
         raise ValueError("compute_inject kraver p her; app.py-wrappen setter default")
+    parts = {"offset": float(p["offset_c"]), "vind": 0.0, "sol": 0.0,
+             "prognos": 0.0}
     inject = float(p["offset_c"])
 
     # v0.24: vindtillägget är OM-köldfaktorn minus OM:s EGEN temperatur
@@ -157,18 +168,26 @@ def compute_inject(ute, w=None, p=None):
         ref = w.get("temp_c")
         wind = kold - (ref if ref is not None else ute)
         if wind < 0:
-            inject += float(p["koldfaktor_gain"]) * wind  # kyliga halvan
+            parts["vind"] = float(p["koldfaktor_gain"]) * wind  # kyliga halvan
+            inject += parts["vind"]
 
     rad = w.get("solar_wm2") or 0.0
-    inject += float(p["solar_gain"]) * rad / 100.0
+    parts["sol"] = float(p["solar_gain"]) * rad / 100.0
+    inject += parts["sol"]
 
     drop = w.get("forecast_drop_c")
     if drop is not None:
-        inject += float(p["pre_gain"]) * drop  # kallare fram = mer värme nu
+        parts["prognos"] = float(p["pre_gain"]) * drop  # kallare fram = mer värme nu
+        inject += parts["prognos"]
 
     inject += ute
     inject = clip_inject(inject, p)
-    return inject, round(inject - ute, 2)
+    # delposterna ar det man INTE ser i influence: influence = offset + vind +
+    # sol + prognos - corr. Utan uppdelningen ar det omojligt att veta om en
+    # stor influence ar vinden eller regulatorn (v1.6.1).
+    parts = {k: round(v, 2) for k, v in parts.items()}
+    parts["bas"] = round(inject, 2)
+    return inject, round(inject - ute, 2), parts
 
 
 def _band_key(x):

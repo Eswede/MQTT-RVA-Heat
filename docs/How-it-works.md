@@ -95,6 +95,28 @@ Two things follow, and they are easy to confuse:
 `auto.max_power_correction_c` (3.0 K) is separate on purpose: the inner power
 loop works in minutes, not hours, and must not inherit the new 10 K.
 
+### `influence` is not the correction (v1.6.1)
+
+`influence = inject - ute` is the **sum** of
+
+```
+influence = offset_c + koldfaktor_gain x windchill + solar_gain x rad/100
+            + pre_gain x forecast_drop  -  corr
+```
+
+The regulator is only the last term. Measured over 8-13 Dec (991 samples of
+`sensor.mqtt_rva_heat_influence`): |influence| was above 3 K **40.6 %** of the
+time, above 5 K 24.4 %, and peaked at **8.14 K** - while `corr` was clipped at
+3. So the eight degrees were not the regulator, and nothing in the number said
+which term did it.
+
+The Home page now prints the breakdown, and the parts are published as JSON on
+`inject/parts` so they can be charted. This matters for commissioning: with
+`koldfaktor_gain = 1.0` an 8 K wind chill produces -8 K of influence on its
+own. If that is what is happening, the thing to change is `koldfaktor_gain`,
+not the curve - and `commission_curve()` above will see the wind term as noise
+in the band memory.
+
 ### Two loops, not one (v1.6.0)
 
 The goal is that the RVA **itself** carries the curve, so the regulator only

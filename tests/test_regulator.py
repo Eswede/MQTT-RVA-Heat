@@ -2636,3 +2636,67 @@ def test_dashboard_shows_the_commissioning_block_v160():
         app.CONFIG["auto"]["bands"] = saved_bands
         app._state["last_reg"] = saved_last
         app.CONFIG["mqtt"]["host"] = ""
+
+
+# ---------------------------------------------------------------------------
+# v1.6.1: influence ar INTE korrigeringen - dela upp den
+#
+# Matt 8-13/12 (sensor.mqtt_rva_heat_influence, 991 prover): |influence| var
+# over 3 K 40,6 % av tiden, over 5 K 24,4 %, och nadde 8,14 K - medan corr var
+# klippt vid 3. Alltsa var det inte regulatorn som gjorde de 8 graderna.
+# ---------------------------------------------------------------------------
+
+def test_influence_is_decomposed_v161():
+    p = _p(offset_c=-1.0, koldfaktor_gain=1.0, solar_gain=0.5, pre_gain=0.5)
+    w = {"koldfaktor_c": -12.0, "temp_c": -4.0, "solar_wm2": 40.0,
+         "forecast_drop_c": -3.0}
+    inj, inf, parts = app.compute_inject_parts(-4.0, w, p)
+    assert parts["offset"] == -1.0
+    assert parts["vind"] == -8.0            # kold - temp_c = -12 - (-4)
+    assert parts["sol"] == 0.2              # 0.5 * 40/100
+    assert parts["prognos"] == -1.5         # 0.5 * (-3)
+    assert abs(inf - (-1.0 - 8.0 + 0.2 - 1.5)) < 0.01
+    assert parts["bas"] == inj
+    # summan stammer: influence = alla delar, fore -corr
+    assert abs(sum(parts[k] for k in ("offset", "vind", "sol", "prognos"))
+               - inf) < 0.01
+    # bakåtkompatibel wrapper
+    assert app.compute_inject(-4.0, w, p) == (inj, inf)
+    assert app.compute_inject_parts(None, w, p) == (None, None, None)
+
+
+def test_a_wind_term_can_explain_eight_degrees_v161():
+    """Poängen med uppdelningen: koldfaktor-termen ensam kan ge -8 K, alltsa
+    hela den uppmätta influence-toppen, utan att regulatorn rört sig."""
+    p = _p(offset_c=0.0, koldfaktor_gain=1.0, solar_gain=0.0, pre_gain=0.0)
+    w = {"koldfaktor_c": -7.5, "temp_c": 0.5}
+    inj, inf, parts = app.compute_inject_parts(0.5, w, p)
+    assert parts["vind"] == -8.0
+    assert parts["offset"] == 0.0 and parts["sol"] == 0.0
+    # med koldfaktor_gain 0,1 hade samma vindkyla gett -0,8 i stallet
+    p2 = _p(offset_c=0.0, koldfaktor_gain=0.1, solar_gain=0.0, pre_gain=0.0)
+    _inj2, _inf2, parts2 = app.compute_inject_parts(0.5, w, p2)
+    assert parts2["vind"] == -0.8
+
+
+def test_influence_parts_are_shown_on_the_dashboard_v161():
+    app.CONFIG["mqtt"]["host"] = "broker.test"
+    saved = dict(app._state.get("inject_parts") or {})
+    saved_inf = app._state.get("influence_c")
+    saved_last = app._state.get("last_reg")
+    try:
+        app._state["inject_parts"] = {"offset": -1.0, "vind": -8.0,
+                                      "sol": 0.2, "prognos": -1.5, "bas": -10.3}
+        app._state["influence_c"] = -7.3
+        app._state["last_reg"] = {"err": 0.1, "corr": 3.0, "band": -5,
+                                  "pw": 4.0, "pw_tap": False,
+                                  "kamin_corr": 0.0}
+        html = app._influence_parts_html()
+        assert "vind -8.00" in html
+        assert "offset -1.00" in html
+        assert "regulator -3.00" in html        # corr 3,0 syns som -3,00
+    finally:
+        app._state["inject_parts"] = saved or None
+        app._state["influence_c"] = saved_inf
+        app._state["last_reg"] = saved_last
+        app.CONFIG["mqtt"]["host"] = ""

@@ -525,3 +525,28 @@ och som tar bort de sätt den kunde ljuga på.
   ger par med temperaturberoende delta, att den vägrar gissa på för få band,
   klämning mot RVA:ns gränser (rad 64 +/-4,5 K, rad 60 2,5...40,0), att den
   räknar relativt nuvarande läge, och att Hem-sidan visar blocket.
+
+
+## v1.6.1 (2026-12-14)
+- **INFLUENCE AR INTE KORRIGERINGEN.** `influence = inject - ute` ar summan av
+  `offset + vind + sol + prognos - corr`. Matt pa `sensor.mqtt_rva_heat_influence`
+  8-13/12 (991 prover): |influence| lag over 3 K **40,6 %** av tiden, over 5 K
+  24,4 %, och nadde **8,14 K** - trots att `corr` var klippt vid 3. Det var
+  alltsa inte regulatorn som gjorde de 8 graderna, och det gick inte att se av
+  siffran. Uppdelningen finns nu i koden och i UI:t:
+  - `compute_inject_parts()` returnerar `(inject, influence, delar)` med varje
+    terms bidrag (`offset`, `vind`, `sol`, `prognos`, `bas`).
+    `compute_inject()` ar kvar som tunn wrapper med samma signatur som forut.
+  - Hem-sidan visar raden `influence = offset -1,00 + vind -8,00 + sol +0,20
+    ... - regulator -3,00 = -7,30 C`, sa man ser om en stor influence ar
+    vinden eller regulatorn.
+  - Delposterna publiceras som JSON pa `inject/parts` (retain) sa de gar att
+    grafa i HA. Influence ensam sager inget om VILKEN term som drog.
+- Exemplet ar inte hypotetiskt: med `koldfaktor_gain = 1,0` ger en vindkyla pa
+  8 K hela -8 K pa influence utan att regulatorn ror sig. Ar det sa, ar det
+  `koldfaktor_gain` som ska ned, inte kurvan som ska flyttas - och
+  kommissioneringsverktyget i v1.6.0 kommer att se vindtermen som brus i
+  bandminnet.
+- 3 nya tester: uppdelningens matematik (att delarna summerar till influence),
+  att vindtermen ensam kan forklara de 8 graderna (och hur den skalas med
+  `koldfaktor_gain`), samt att Hem-sidan visar termerna.
