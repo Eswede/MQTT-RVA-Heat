@@ -430,13 +430,21 @@ def control_loop():
                                 "tz", "Europe/Stockholm"))).isoformat()
                     except Exception:
                         ntp["deadline_iso"] = None
-                mqtt_bus.client.publish(T("next_target/json"),
-                               json.dumps(ntp), retain=True, qos=1)
+                payload = json.dumps(ntp)
             else:
                 # v1.7.10: tom sträng är ogiltig JSON och spammar HA-loggen
                 # ("Erroneous JSON" + value_json undefined varje minut) -
                 # publicera ett tomt objekt istället.
-                mqtt_bus.client.publish(T("next_target/json"), "{}",
+                payload = "{}"
+            # v1.7.10: publicera bara vid ändring - retained ligger kvar på
+            # brokern, så HA behöver inte få samma payload varje minut.
+            with _lock:
+                if _state.get("last_next_target") == payload:
+                    payload = None
+                else:
+                    _state["last_next_target"] = payload
+            if payload is not None:
+                mqtt_bus.client.publish(T("next_target/json"), payload,
                                retain=True, qos=1)
 
             batch = {}   # v0.24: cykelns mätvärden, EN commit i slutet
