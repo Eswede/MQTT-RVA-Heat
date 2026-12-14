@@ -24,9 +24,11 @@ Helt self-hosted, MIT-licens.
   framledning huset faktiskt behöver.
 - **Räknar med väder, vind och sol.** Prognos, köldfaktor och solinstrålning
   vägs in, så värmen är på plats innan köldknäcken är det.
-- **Lär sig huset.** Korrigering per köldfaktorband, balanseffekt och ett
-  inbyggt larm för vädring och kamin — inlärningen pausas när felet inte är
-  husets.
+- **Lär sig huset.** Korrigering per köldfaktorband, balanseffekt och
+  inbyggda händelsevakter för vädring, fjärrvärmenätfel och kamin/sol —
+  inlärningen pausas när felet inte är husets. Kamin-/sol-episoden känns igen
+  på rumstemperaturen själv (en brasa håller rummet 1,5–2 K över börvärde i
+  tolv timmar medan lutningen är noll), så det finns ingen knapp att glömma.
 
 ## Arkitektur
 
