@@ -124,6 +124,14 @@ so the threshold can never be set below what the sensor can resolve. The
 floor drops automatically with a better sensor (0.0625 C gives 0.21 K/h, and
 `learn_slope_max_c_h` applies again), and `room_res_c = 0` disables it.
 
+**Small decisions are filtered, large ones are not.** The fireplace episode
+and its deflection are judged on the **momentary** room value; bias (+/-0.3 K)
+sees the 3 h mean `ar`. A fireplace lift is at least 0.6 K = three quanta, so
+quantisation drowns, but a 3 h mean would open the episode an hour late. The
+deflection is also applied *before* the deadband early-return - otherwise a
+2.4 K excursion with a filtered error of 0.0 would drop the whole deflection
+while the heating kept running.
+
 This is why the design goes the way it does: the fireplace episode is
 **level**-based and needs no slope at all, and `commission_curve()` works on
 daily averages. Neither depends on room resolution. The slope guard is now

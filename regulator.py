@@ -754,11 +754,26 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
     # v1.4.0: kamin-/sol-episod pa NIVA (se _kamin_episode). Maste koras
     # aven nar rummet ligger inom dödbandet (slappfasen), darfor har och
     # inte efter dödbandsreturen nedan.
+    # v1.7.0: episoden tittar på det MOMENTANA rumvärdet, inte 3-h-medlet.
+    # Ett kaminlyft är minst 0,6 K = tre kvantsprång, så kvantiseringen
+    # drunknar - men ett 3-h-medel hade gjort att episoden öppnades en timme
+    # för sent. Små beslut (bias, ±0,3 K) använder `ar`; stora (0,6 K+) gör
+    # inte det. `ar` är det filtrerade värdet, `room_now` det råa.
+    room_now = float(indoor[1])
     kamin_hold, kamin_st, kamin_changed, kamin_released = _kamin_episode(
-        a, ar, err, now)
+        a, room_now, bor - room_now, now)
     event_hold = slope_hold or net_hold or kamin_hold
     if kamin_changed:      # episoden ska overleva en omstart
         dirty = True
+    # v1.7.0: KAMIN-UTSLAGET raknas har, inte i den vanliga grenen, for det
+    # maste galla aven nar det FILTRERADE felet ligger inom dödbandet. Med ett
+    # 3-h-medel kan rummet vara 2,4 K over börvärde medan `err` ar 0,0 - och da
+    # tog dödbandsreturen bort hela utslaget medan värmen fortsatte for fullt.
+    kamin_corr = 0.0
+    if kamin_hold and room_now > bor:
+        kamin_corr = -min(float(a["max_correction_c"]),
+                          max(0.0, float(a.get("kamin_deflect_gain", 5.0))
+                              * (room_now - bor)))
 
     # v0.22: bias-lärande fryses (a) i shadow - felet kan aldrig stängas när
     # någon annan styr, bias tickade +0,02/15 min monotont (1/12-natten) -
@@ -824,12 +839,13 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             boost = True
 
     if hold:
-        return {"err": 0.0, "corr": round(bias, 2), "band": band,
+        corr_hold = min(bias, kamin_corr) if kamin_corr else bias
+        return {"err": 0.0, "corr": round(corr_hold, 2), "band": band,
                 "ar_c": round(ar, 2), "bor_c": bor, "bias": round(bias, 3),
                 "new_bias": round(bias, 3), "learned": False,
                 "learn_ts": last_learn, "hold": True, "pw": pw,
                 "flow_lh": flow_lh, "pw_tap": pw_tap, "tapflow": tapflow,
-                "corr_p": 0.0, "kamin_corr": 0.0,
+                "corr_p": 0.0, "kamin_corr": round(kamin_corr, 2),
                 "slope": slope, "slope_hold": slope_hold,
                 "slope_max_c_h": round(slope_max, 2),
                 "t1_dip": t1_dip, "net_hold": net_hold,
@@ -838,6 +854,7 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                 "kamin_active": bool(kamin_st.get("active")),
                 "kamin_st": kamin_st, "kamin_changed": kamin_changed,
                 "kamin_released": kamin_released,
+                "kamin_room_c": round(room_now, 2),
                 "solar_wm2": solar_wm2}, dirty  # dödband
     raw = bias + float(a["k_p"]) * err + corr_p
     corr = max(-mx, min(mx, raw))
@@ -845,12 +862,9 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
     # oppen (se _kamin_episode), sa da ska vi inte smyga med k_p - vi ska
     # backa ordentligt. Ngenic tog 19 K framledning under brasan 12/12
     # (TVw 38 -> 19 C, primarflodet 180 -> 14 l/h); med k_p 0,5 hade vi tagit
-    # 1 K. Utslaget gar UTANFOR bias, sa det kan aldrig laras in och det
-    # forsvinner nar episoden slapps.
-    kamin_corr = 0.0
-    if kamin_hold and ar > bor:
-        kamin_corr = -min(mx, max(0.0, float(a.get("kamin_deflect_gain", 5.0))
-                                  * (ar - bor)))
+    # 1 K. Utslaget (beraknat ovan) gar UTANFOR bias, sa det kan aldrig laras
+    # in och det forsvinner nar episoden slapps.
+    if kamin_corr:
         corr = min(corr, kamin_corr)
     if boost:
         corr = mx          # full fräs tills bromsgränsen nås
@@ -893,6 +907,7 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             "kamin_active": bool(kamin_st.get("active")),
             "kamin_st": kamin_st, "kamin_changed": kamin_changed,
             "kamin_released": kamin_released,
+            "kamin_room_c": round(room_now, 2),
             "solar_wm2": solar_wm2,
             "would_learn": would_learn, "boost": boost}, dirty
 

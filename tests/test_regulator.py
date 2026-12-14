@@ -2775,3 +2775,23 @@ def test_defaults_are_sized_for_a_slow_wireless_sensor_v170():
     reg, _ = app.auto_regulate(_auto(setpoint_c=21.0), (now, 21.4), hist,
                                -5.0, None, None, now, 0.0)
     assert abs(reg["ar_c"] - 21.2) < 0.05        # medel av tre, inte 21,4
+
+
+def test_the_episode_uses_the_raw_room_not_the_three_hour_mean_v170():
+    """Ett kaminlyft är minst 0,6 K = tre kvantsprång, så det behöver ingen
+    filtrering. Ett 3-h-medel hade öppnat episoden en timme för sent - men
+    bias (±0,3 K) måste fortfarande se det filtrerade värdet."""
+    a = _auto(setpoint_c=22.0)
+    now = 1_000_000.0
+    # 3 h historik som ligger på 22,0, men det MOMENTANA värdet är 24,4
+    hist = [(now - 10000, 22.0), (now - 5000, 22.0), (now - 60, 22.0)]
+    reg = None
+    for i in range(70):                       # 35 min => bekräftelsefönstret
+        t = now + i * 30
+        reg, _ = app.auto_regulate(a, (t, 24.4), hist, -5.0, None, None, t, 0.0)
+    assert reg["kamin_active"] is True        # råvärdet öppnar episoden
+    assert abs(reg["ar_c"] - 22.0) < 0.05     # men filtret står kvar på 22,0
+    assert reg["err"] < 0.1                   # ...och bias ser inget fel
+    # utslaget räknas på råvärdet: (24,4 - 22,0) * 5,0 = -12 => klippt till -10
+    assert reg["kamin_corr"] == -10.0
+    assert reg["kamin_room_c"] == 24.4

@@ -591,3 +591,11 @@ och som tar bort de sätt den kunde ljuga på.
   behöver ingen lutning, och kurvkommissioneringen (v1.6.0) arbetar i
   dygnsmedel — båda är oberoende av givarens upplösning. Lutningsvakten är nu
   bara en grov backstop för den fallande flanken.
+
+- v1.7.0 (forts.): kamin-utslaget räknas nu **före** dödbandsreturen och
+  tillämpas även där. Med ett 3-h-medel kan rummet vara 2,4 K över börvärde
+  medan det filtrerade felet ligger inom dödbandet — och då tog
+  dödbandsreturen bort hela utslaget medan värmen fortsatte för fullt.
+  Episoden döms på det **momentana** rumvärdet (ett kaminlyft är minst 0,6 K =
+  tre kvantsprång, så kvantiseringen drunknar), medan bias (±0,3 K) ser det
+  filtrerade `ar`. Små beslut filtreras, stora gör det inte.

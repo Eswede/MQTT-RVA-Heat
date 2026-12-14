@@ -1352,7 +1352,9 @@ def control_loop():
                 if reg.get("kamin_changed"):
                     st = reg.get("kamin_st") or {}
                     if reg.get("kamin_active"):
-                        over = float(reg["ar_c"]) - float(reg["bor_c"])
+                        # råvärdet: episoden döms på det momentana rummet
+                        room = reg.get("kamin_room_c", reg["ar_c"])
+                        over = float(room) - float(reg["bor_c"])
                         sol = reg.get("solar_wm2")
                         sunny = False
                         if sol is not None:
@@ -1364,7 +1366,7 @@ def control_loop():
                         log("inlärning pausad: "
                             + ("sol eller kamin/ugn? " if sunny
                                else "kamin/ugn? ")
-                            + f"rum {reg['ar_c']:.1f} C, {over:+.1f} K över "
+                            + f"rum {room:.1f} C, {over:+.1f} K över "
                             "börvärde"
                             + (f" (sol {float(sol):.0f} W/m2)"
                                if sunny else "")
