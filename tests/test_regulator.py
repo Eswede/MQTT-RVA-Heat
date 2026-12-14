@@ -2795,3 +2795,39 @@ def test_the_episode_uses_the_raw_room_not_the_three_hour_mean_v170():
     # utslaget räknas på råvärdet: (24,4 - 22,0) * 5,0 = -12 => klippt till -10
     assert reg["kamin_corr"] == -10.0
     assert reg["kamin_room_c"] == 24.4
+
+
+# ---------------------------------------------------------------------------
+# v1.7.1: indexera minnet på det som driver kurvan
+#
+# Med koldfaktor_gain = 0 får RVA:n bara `ute` (din konfig: offset, pre, kold,
+# sol alla 0,0). Då är köldfaktorn ett index på något anläggningen aldrig ser.
+# ---------------------------------------------------------------------------
+
+def test_band_memory_keys_on_the_curve_driver_v171():
+    """Samma ute men olika vind ska hamna i SAMMA band när vindtermen är av."""
+    a = _auto(setpoint_c=22.5)
+    now = 1_000_000.0
+    # kold -14 (blåsigt) men ute -5: med band_ref hamnar vi i bandet för -5
+    reg, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                               -14.0, None, None, now, 0.0, band_ref=-5.0)
+    assert reg["band"] == -5
+    # utan band_ref är det köldfaktorn som styr (gamla beteendet)
+    reg2, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                                -14.0, None, None, now, 0.0)
+    assert reg2["band"] == -15
+    # och interpoleringen följer samma källa
+    a["bands"] = {"-10": 0.0, "-5": 2.0, "0": 4.0}
+    reg3, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                                -14.0, None, None, now, 0.0, band_ref=-7.5)
+    assert reg3["band"] == -10
+    assert reg3["bias"] == 1.0          # halvvägs -10..-5, inte band -10 rakt av
+
+
+def test_band_ref_falls_back_safely_v171():
+    a = _auto(setpoint_c=22.5)
+    now = 1_000_000.0
+    for bad in (None, "x"):
+        reg, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                                   -14.0, None, None, now, 0.0, band_ref=bad)
+        assert reg["band"] == -15       # kold gäller när band_ref inte duger

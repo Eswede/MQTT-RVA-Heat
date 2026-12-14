@@ -146,18 +146,32 @@ influence = offset_c + koldfaktor_gain x windchill + solar_gain x rad/100
             + pre_gain x forecast_drop  -  corr
 ```
 
-The regulator is only the last term. Measured over 8-13 Dec (991 samples of
-`sensor.mqtt_rva_heat_influence`): |influence| was above 3 K **40.6 %** of the
-time, above 5 K 24.4 %, and peaked at **8.14 K** - while `corr` was clipped at
-3. So the eight degrees were not the regulator, and nothing in the number said
-which term did it.
+The regulator is only the last term.
+
+**Read the config before reading the number.** With `offset_c = 0`,
+`koldfaktor_gain = 0`, `solar_gain = 0` and `pre_gain = 0` - which is the
+current configuration - `influence = -corr` *exactly*, and there is no wind
+term, no solar term and no offset. The same series means something completely
+different depending on the gains, which is the whole point of the breakdown.
+
+Measured over 8-13 Dec (991 samples of `sensor.mqtt_rva_heat_influence`):
+|influence| was above 3 K **40.6 %** of the time, above 5 K 24.4 %, and
+peaked at **8.14 K** - while `max_correction_c` was 3.0. Those two facts
+cannot both be true for a zero-gain config, so the series proves neither side:
+either the gains or the ceiling were different that week. (The series also
+stops after 11 Dec - 2 samples on the 12th, 1 on the 13th - because with all
+gains at zero and a steady `corr` the value never changes, and Home Assistant
+writes no new row. A flat sensor is not a broken sensor.)
 
 The Home page now prints the breakdown, and the parts are published as JSON on
-`inject/parts` so they can be charted. This matters for commissioning: with
-`koldfaktor_gain = 1.0` an 8 K wind chill produces -8 K of influence on its
-own. If that is what is happening, the thing to change is `koldfaktor_gain`,
-not the curve - and `commission_curve()` above will see the wind term as noise
-in the band memory.
+`inject/parts` so they can be charted. This matters for commissioning. If
+`koldfaktor_gain` is turned up, a wind chill moves the curve on its own, and
+`commission_curve()` will see that as noise in the band memory. It matters for
+the band index too: `auto_regulate` now takes a `band_ref` so the memory is
+keyed on **whatever actually drives the curve**. With `koldfaktor_gain = 0`
+the RVA only ever sees `ute`, so two days with the same `ute` and different
+wind must land in the same band - indexing on the cold factor would file them
+apart and teach them different things about the same plant.
 
 ### Two loops, not one (v1.6.0)
 

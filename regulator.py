@@ -634,7 +634,7 @@ def _kamin_episode(a, room, err, now):
 
 def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                   tapflow=None, t1_hist=None, mode=None, setpoint_age_s=None,
-                  injector_stale=False, solar_wm2=None):
+                  injector_stale=False, solar_wm2=None, band_ref=None):
     """
     REN FUNKTION (testbar utan MQTT/DB): självlärande rumsreglering (är/bör)
     med P-led på felet + lärt bias per köldfaktorband + snabb effekt-innerslinga.
@@ -643,6 +643,12 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
       indoor:     (ts, value) färskt rumsvärde, eller None
       ar_hist:    [(ts, value)] RÅ rumstemp-serie inom avg_window_s
       kold:       köldfaktor (fallboll prognostemp): bandindex
+      band_ref:   (v1.7.1) temperaturen som faktiskt driver kurvan, om den
+                  skiljer sig från kold. Med koldfaktor_gain = 0 får RVA:n bara
+                  `ute`, och då ska minnet indexeras på `ute` - annars hamnar
+                  två dagar med samma ute men olika vind i olika band, fast
+                  anläggningen ser exakt samma sak. Anroparen skickar ute när
+                  vindtermen är avstängd, annars None (= kold).
       pw, flow_lh: fjv-effekt kW / primärflöde l/h; kan vara None. Anroparen
                   skickar bara FÄRSKA värden (< power_max_age_s).
       tapflow:    tappvattenflöde m3/h (wmbus), färskt eller None: primär
@@ -690,11 +696,17 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
 
     bor = float(a["setpoint_c"])
     err = bor - ar          # positivt = för kallt = behöver MER värme
-    band = int(kold // int(a["band_size"])) * int(a["band_size"])
+    # v1.7.1: indexera på det som driver kurvan. Se band_ref i docstringen.
+    band_src = kold if band_ref is None else band_ref
+    try:
+        band_src = float(band_src)
+    except (TypeError, ValueError):
+        band_src = kold
+    band = int(band_src // int(a["band_size"])) * int(a["band_size"])
     key = str(band)
     # v1.5.0: interpolerat uppslag (se _bias_at). key ar fortfarande bandet
     # som SKRIVS vid inlarning; bias ar det varde som GALLER har och nu.
-    bias = round(_bias_at(a["bands"], kold, a["band_size"]), 3)
+    bias = round(_bias_at(a["bands"], band_src, a["band_size"]), 3)
     mx = float(a["max_correction_c"])
     dirty = False
     hold = abs(err) <= float(a["deadband_c"])
@@ -833,7 +845,7 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             and setpoint_age_s is not None
             and setpoint_age_s < float(a.get("settle_s", 7200))
             and err > float(a["deadband_c"])):
-        kupp = max(0.05, _k_upp_for(a, kold if kold is not None else 0.0))
+        kupp = max(0.05, _k_upp_for(a, band_src))
         coast_c = kupp * float(a.get("boost_coast_s", 1800)) / 3600.0
         if err - coast_c > float(a["deadband_c"]):
             boost = True

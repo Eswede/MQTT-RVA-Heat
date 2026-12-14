@@ -599,3 +599,31 @@ och som tar bort de sätt den kunde ljuga på.
   Episoden döms på det **momentana** rumvärdet (ett kaminlyft är minst 0,6 K =
   tre kvantsprång, så kvantiseringen drunknar), medan bias (±0,3 K) ser det
   filtrerade `ar`. Små beslut filtreras, stora gör det inte.
+
+
+## v1.7.1 (2026-12-14)
+- **RÄTTELSE av v1.6.1.** Din `injector`-konfig har `offset_c = 0.0`,
+  `koldfaktor_gain = 0.0`, `solar_gain = 0.0`, `pre_gain = 0.0`. Då är
+  `influence = inject − ute = −corr` **exakt** — det finns ingen vindterm,
+  ingen solterm, ingen offset. Min förklaring i v1.6.1 ("det var vinden, inte
+  regulatorn") gäller alltså **inte** din konfig, och den tas tillbaka.
+  Det som står kvar är att influence-serien 8–13/12 nådde ±8,1 K medan
+  `max_correction_c` var 3,0 — vilket inte går ihop om gains var 0 också då.
+  Serien kan därför inte användas som bevis för någondera sidan: antingen var
+  configen en annan den veckan, eller taket. Det är precis vad uppdelningen i
+  v1.6.1 gör möjligt att svara på framöver — `inject/parts` visar varje term
+  för sig.
+  Notera också att influence-serien **dör** efter 12-11 (2 prover 12-12, 1
+  prov 12-13): med alla gains 0 och en stabil `corr` ändras aldrig värdet, och
+  då skriver HA ingen ny rad. En platt sensor är inte en trasig sensor.
+- **BANDMINNET INDEXERAS PÅ DET SOM DRIVER KURVAN.** Med
+  `koldfaktor_gain = 0` får RVA:n bara `ute`, men minnet indexerades på
+  **köldfaktorn**. Två dagar med samma `ute` men olika vind hamnade därför i
+  olika band och lärde olika saker, fast anläggningen såg exakt samma sak —
+  och `commission_curve()` fick en lutning som delvis var vind, inte kurva.
+  Ny parameter `band_ref` i `auto_regulate`: anroparen skickar `ute` när
+  vindtermen är avstängd, annars `None` (= köldfaktorn, gamla beteendet).
+  Interpoleringen och `k_upp` följer samma källa.
+- 2 nya tester: att samma `ute` med olika vind hamnar i samma band (och att
+  gamla beteendet gäller utan `band_ref`), samt att ett oanvändbart `band_ref`
+  faller tillbaka på köldfaktorn i stället för att krascha.

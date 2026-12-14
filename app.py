@@ -1302,6 +1302,17 @@ def control_loop():
             kold = w.get("koldfaktor_c")
             if kold is None:
                 kold = w.get("temp_c")   # fallboll: prognostemp som bandindex
+            # v1.7.1: bandminnet ska indexeras på det som FAKTISKT driver
+            # kurvan. Är vindtermen avstängd (koldfaktor_gain = 0, vilket är
+            # din konfig) får RVA:n bara `ute`, och då är köldfaktorn ett
+            # index på något anläggningen aldrig ser: två dagar med samma ute
+            # men olika vind hamnade i olika band och lärde olika saker.
+            band_ref = None
+            try:
+                if float(CONFIG["injector"].get("koldfaktor_gain") or 0.0) <= 0:
+                    band_ref = ute_now
+            except (TypeError, ValueError):
+                band_ref = None
             # RÅ rumstemp ur databasen (inte ar_c: rekursivt filter i v0.17);
             # lutningsvakten vill ha slope_window_s, nätfelsvakten T1-serien.
             hist_win = max(int(a["avg_window_s"]),
@@ -1327,7 +1338,8 @@ def control_loop():
                                            setpoint_age_s=setpoint_age_s,
                                            injector_stale=bool(
                                                _state["injector_stale"]),
-                                           solar_wm2=w.get("solar_wm2"))
+                                           solar_wm2=w.get("solar_wm2"),
+                                           band_ref=band_ref)
             if reg is not None:
                 with _lock:
                     _state["last_learn"] = reg["learn_ts"]
