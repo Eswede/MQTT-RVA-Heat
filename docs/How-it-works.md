@@ -95,6 +95,40 @@ Two things follow, and they are easy to confuse:
 `auto.max_power_correction_c` (3.0 K) is separate on purpose: the inner power
 loop works in minutes, not hours, and must not inherit the new 10 K.
 
+### The room sensor is wireless and stays that way (v1.7.0)
+
+A wired room sensor will never be installed. The one in use is a Zigbee
+device that reports on change: measured **0.2 C resolution** and a **median
+50 minutes** between samples (`zigbee2mqtt/Matsal-Kok`). Everything in the
+regulator must therefore work *without* fine room resolution.
+
+Two defaults were wrong for that sensor:
+
+* **`avg_window_s` was 1800 s (30 min).** At a 50-min cadence that window
+  holds 0-1 samples, so the requirement `len(hist) >= 2` failed and the
+  regulator fell back to the **momentary** quantised value - 0.2 C straight
+  into `k_p`. It is now **10800 s (3 h)**, which gives 3-4 samples. For a
+  house with a 48 h time constant, three hours of filtering is nothing.
+* **`learn_slope_max_c_h` was 0.3 K/h.** One 0.2 C step inside a 45-minute
+  window *is* 0.27 K/h, so the threshold meant "one quantum step 20 minutes
+  ago". That is why the 14 Dec log showed `kamin/ugn?` three times in 53
+  minutes (06:47, 07:30, 07:40) - three firings of the sensor's quantisation,
+  not three fires. It is now 0.8, **and** `auto_regulate` puts a floor under
+  it:
+
+```
+floor = 2.5 x room_res_c / (slope_window_s / 3600)     # 0.67 K/h at 0.2 C, 45 min
+```
+
+so the threshold can never be set below what the sensor can resolve. The
+floor drops automatically with a better sensor (0.0625 C gives 0.21 K/h, and
+`learn_slope_max_c_h` applies again), and `room_res_c = 0` disables it.
+
+This is why the design goes the way it does: the fireplace episode is
+**level**-based and needs no slope at all, and `commission_curve()` works on
+daily averages. Neither depends on room resolution. The slope guard is now
+only a coarse backstop for the falling flank.
+
 ### `influence` is not the correction (v1.6.1)
 
 `influence = inject - ute` is the **sum** of

@@ -558,3 +558,36 @@ och som tar bort de sätt den kunde ljuga på.
   loggbrus: i shadow-läge är `bias` redan fryst, och `balanseffekten` lärde
   inte heller (fel +0,4 C, utanför dödbandet). Nu finns en rad när episoden
   öppnas och en när den släpps.
+
+
+## v1.7.0 (2026-12-14)
+- **RUMSGIVAREN BLIR ALDRIG TRÅDAD.** Bindande: ingen trådad rumsmätare
+  kommer att sättas upp. Den som finns är trådlös och rapporterar vid ändring
+  — uppmätt 0,2 °C upplösning och median 50 min mellan proverna
+  (`zigbee2mqtt/Matsal-Kök`). Allt som kräver fin rumsupplösning måste bort,
+  inte skruvas på.
+- **`avg_window_s` 1800 → 10800 (3 h).** Fältfiltret måste spänna flera
+  prover. Med 30 min rymdes 0–1 prov, så kravet `len(hist) >= 2` föll och
+  regulatorn använde det **momentana** kvantiserade värdet — 0,2 °C rakt in i
+  `k_p`. 3 h ger 3–4 prover vid 50 min kadens. För ett hus med 48 h
+  tidskonstant är 3 h filtrering ingenting.
+- **`learn_slope_max_c_h` 0,3 → 0,8, med kvantiseringsgolv.** Ett 0,2 °C-steg
+  i ett 45-minutersfönster är **0,27 K/h**, så tröskeln 0,3 betydde i
+  praktiken "ett kvantsprång för 20 min sedan". Det är därför 14/12-logen
+  visade `kamin/ugn?` tre gånger på 53 minuter (06:47, 07:30, 07:40) — tre
+  utslag av givarens kvantisering, inte tre brasor.
+- Ny nyckel **`room_res_c` (0,2)**. `auto_regulate` lägger ett golv på
+  lutningströskeln: `2,5 · room_res_c / (slope_window_s/3600)`. Med 0,2 °C och
+  45 min blir det **0,67 K/h** — tröskeln kan aldrig ställas under vad givaren
+  kan upplösa. Med en bättre givare faller golvet automatiskt (0,0625 °C ger
+  0,21 K/h, då gäller configen igen), och `room_res_c = 0` stänger av golvet.
+- Loggraden skriver den **effektiva** tröskeln och varför, inte configens
+  råvärde.
+- 3 nya tester: att golvet räknas rätt (och faller med bättre givare / utan
+  känd upplösning), att **ett** kvantsprång inte pausar inlärningen men tre
+  gör det, samt att defaultvärdena är dimensionerade för en långsam trådlös
+  givare (fönstret ger medel av tre prover, inte det momentana värdet).
+- Konsekvens för resten: kamin-episoden (v1.4.0) är redan nivåbaserad och
+  behöver ingen lutning, och kurvkommissioneringen (v1.6.0) arbetar i
+  dygnsmedel — båda är oberoende av givarens upplösning. Lutningsvakten är nu
+  bara en grov backstop för den fallande flanken.

@@ -733,9 +733,20 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
         pw_tap = (pw > hot_kw) or (tapflow_on and pw > support_kw)
 
     # Händelsevakter v0.19: lär bara i kvasi-jämvikt.
-    slope = _slope_c_h(ar_hist, now, int(a.get("slope_window_s", 2700)))
-    slope_hold = (slope is not None
-                  and abs(slope) > float(a.get("learn_slope_max_c_h", 0.3)))
+    slope_window_s = int(a.get("slope_window_s", 2700))
+    slope = _slope_c_h(ar_hist, now, slope_window_s)
+    # v1.7.0: KVANTISERINGSGOLV. Rumsgivaren ar tradlos och rapporterar vid
+    # andring; uppmatt 0,2 C upplosning och ~50 min mellan proverna. Ett enda
+    # kvantsprang i fonstret ar ingen lutning. Golvet = 2,5 trappor, sa
+    # troskeln kan aldrig stallas under vad givaren kan upplosa - och faller
+    # automatiskt om givaren blir battre (0,0625 C => 0,21 K/h, da galler
+    # learn_slope_max_c_h igen).
+    slope_max = float(a.get("learn_slope_max_c_h", 0.8))
+    res = float(a.get("room_res_c", 0.0) or 0.0)
+    if res > 0:
+        slope_max = max(slope_max,
+                        2.5 * res / max(0.25, slope_window_s / 3600.0))
+    slope_hold = slope is not None and abs(slope) > slope_max
     t1_dip = _t1_netfault(t1_hist, now, float(a.get("netfault_drop_c", 5.0)),
                           flow_lh=flow_lh,
                           flow_gate_lh=float(a.get("netfault_flow_lh", 20.0)))
@@ -820,6 +831,7 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
                 "flow_lh": flow_lh, "pw_tap": pw_tap, "tapflow": tapflow,
                 "corr_p": 0.0, "kamin_corr": 0.0,
                 "slope": slope, "slope_hold": slope_hold,
+                "slope_max_c_h": round(slope_max, 2),
                 "t1_dip": t1_dip, "net_hold": net_hold,
                 "frozen": frozen, "would_learn": False, "boost": False,
                 "kamin": kamin_hold,
@@ -874,7 +886,7 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             "learn_ts": last_learn, "pw": pw, "flow_lh": flow_lh,
             "pw_tap": pw_tap, "tapflow": tapflow,
             "corr_p": round(corr_p, 2), "kamin_corr": round(kamin_corr, 2),
-            "slope": slope,
+            "slope_max_c_h": round(slope_max, 2), "slope": slope,
             "slope_hold": slope_hold, "t1_dip": t1_dip,
             "net_hold": net_hold, "frozen": frozen,
             "kamin": kamin_hold,

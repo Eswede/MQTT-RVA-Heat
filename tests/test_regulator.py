@@ -2714,3 +2714,64 @@ def test_the_old_slope_line_does_not_upstage_the_episode_v162():
     block = src[i_kam:i_slope]
     assert "_log_states.pop(\"slope\", None)" in block
     assert "log_change(\"slope\"" not in block
+
+
+# ---------------------------------------------------------------------------
+# v1.7.0: rumsgivaren är trådlös och kommer aldrig att bli trådad
+#
+# Uppmätt (Matsal-Kök): 0,2 C upplösning, median 50 min mellan proverna,
+# rapporterar vid ändring. Med det får ingenting i regulatorn kräva fin
+# rumsupplösning - det måste bort, inte skruvas på.
+# ---------------------------------------------------------------------------
+
+def test_slope_threshold_has_a_quantisation_floor_v170():
+    """0,2 C i ett 45-minutersfönster = 0,27 K/h. Tröskeln 0,3 låg 11 % över
+    det, så ETT kvantsprång kunde nästan trigga vakten. Golvet ska vara 2,5
+    trappor = 0,67 K/h oavsett vad som står i configen."""
+    a = _auto(setpoint_c=21.0, learn_slope_max_c_h=0.3, room_res_c=0.2,
+              slope_window_s=2700)
+    now = 1_000_000.0
+    reg, _ = app.auto_regulate(a, (now, 21.0), [(now - 1500, 21.0)],
+                               -5.0, None, None, now, 0.0)
+    assert abs(reg["slope_max_c_h"] - 0.67) < 0.01
+    # med en bättre givare gäller configen igen
+    b = _auto(setpoint_c=21.0, learn_slope_max_c_h=0.3, room_res_c=0.0625)
+    reg2, _ = app.auto_regulate(b, (now, 21.0), [(now - 1500, 21.0)],
+                                -5.0, None, None, now, 0.0)
+    assert abs(reg2["slope_max_c_h"] - 0.3) < 0.01
+    # och utan känd upplösning finns inget golv
+    c = _auto(setpoint_c=21.0, learn_slope_max_c_h=0.3, room_res_c=0.0)
+    reg3, _ = app.auto_regulate(c, (now, 21.0), [(now - 1500, 21.0)],
+                                -5.0, None, None, now, 0.0)
+    assert reg3["slope_max_c_h"] == 0.3
+
+
+def test_a_single_quantum_does_not_trip_the_guard_v170():
+    """Ett 0,2 C-steg i 45-minutersfönstret (0,27 K/h) får inte pausa
+    inlärningen. Det var precis det som small tre gånger 14/12."""
+    a = _auto(setpoint_c=21.0, learn_slope_max_c_h=0.3, room_res_c=0.2)
+    now = 1_000_000.0
+    hist = [(now - 2700, 21.0), (now - 1350, 21.0), (now - 60, 21.2)]
+    reg, _ = app.auto_regulate(a, (now, 21.2), hist, -5.0, None, None, now, 0.0)
+    assert reg["slope"] is not None and abs(reg["slope"]) < 0.4
+    assert reg["slope_hold"] is False
+    # tre trappor (0,6 C) ska däremot pausa
+    hist2 = [(now - 2700, 21.0), (now - 1350, 21.2), (now - 60, 21.6)]
+    reg2, _ = app.auto_regulate(a, (now, 21.6), hist2, -5.0, None, None, now, 0.0)
+    assert reg2["slope_hold"] is True
+
+
+def test_defaults_are_sized_for_a_slow_wireless_sensor_v170():
+    """Fältfiltret måste spänna flera prover: 3 h ger 3-4 prover vid 50 min
+    kadens. 30 min gav 0-1, och då föll filtret på det momentana 0,2 C-värdet
+    rakt in i k_p."""
+    a = app.DEFAULT_CONFIG["auto"]
+    assert a["avg_window_s"] >= 7200
+    assert a["room_res_c"] == 0.2
+    assert a["learn_slope_max_c_h"] >= 0.6
+    # och kravet i auto_regulate är halva fönstret => minst 1,5 h historik
+    now = 1_000_000.0
+    hist = [(now - 5400, 21.0), (now - 2700, 21.2), (now - 60, 21.4)]
+    reg, _ = app.auto_regulate(_auto(setpoint_c=21.0), (now, 21.4), hist,
+                               -5.0, None, None, now, 0.0)
+    assert abs(reg["ar_c"] - 21.2) < 0.05        # medel av tre, inte 21,4

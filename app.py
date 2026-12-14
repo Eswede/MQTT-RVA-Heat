@@ -167,7 +167,15 @@ DEFAULT_CONFIG = {
         "learn_rate": 0.05,      # band-minnets steg per lärtillfälle (I-ledet)
         "learn_interval_s": 900, # lär max var 15 min: huset svarar i timmar
         "deadband_c": 0.3,       # fält inom dödbandet: inget nytt lärande
-        "avg_window_s": 1800,    # fältfilter: medel av RÅ rumstemp senaste 30 min
+        # v1.7.0: fönstret MÅSTE spänna flera prover. Rumsgivaren är trådlös
+        # och rapporterar bara vid ändring: uppmätt median 50 min mellan
+        # proverna (Matsal-Kök, 0,2 C upplösning). Med 1800 s rymdes 0-1 prov,
+        # så filtret föll tillbaka på det MOMENTANA kvantiserade värdet - och
+        # 0,2 C rakt in i k_p. 3 h ger ~3-4 prover.
+        # OBS: en trådad rumsgivare kommer aldrig att sättas upp. Allt som
+        # kräver fin rumsupplösning måste bort, inte skruvas på.
+        "avg_window_s": 10800,   # fältfilter: medel av RÅ rumstemp senaste 3 h
+        "room_res_c": 0.2,       # rumsgivarens kvantisering (0,2 C) — sätter golvet för lutningsvakten
         "band_size": 5,          # köldfaktorbandens bredd, °C
         "power_gain": 0.5,       # grader inject per kW effectgap (snabb innerslinga)
         "power_max_age_s": 900,  # effectvandet far vara max 15 min gammalt
@@ -185,7 +193,13 @@ DEFAULT_CONFIG = {
         "flow_skip_lh": 300.0,     # PENSIONERAD i v0.19 (läses inte längre)
         # Händelsevakter v0.19: regulatorn lär bara i kvasi-jämvikt
         "slope_window_s": 2700,     # lutningsfönster på RÅ rumstemp (45 min)
-        "learn_slope_max_c_h": 0.3, # |lutning| över => vädring/kamin pausar lärandet
+        # v1.7.0: 0,3 gick inte att skilja från kvantiseringen. Ett 0,2 C-steg
+        # i ett 45-minutersfönster är 0,27 K/h, så tröskeln 0,3 betydde "ett
+        # kvantsprång för 20 min sedan" - 14/12 small den tre gånger på 53 min.
+        # Nu 0,8 (drygt tre språng), och auto_regulate lägger dessutom ett
+        # golv på 2,5 kvantiseringstrappor så värdet aldrig kan hamna under
+        # vad givaren kan upplösa.
+        "learn_slope_max_c_h": 0.8, # |lutning| över => vädring/kamin pausar lärandet
         "netfault_drop_c": 5.0,     # T1-dipp under timmedian => nätfel pausar lärandet
         # v1.4.0: kamin-/sol-episod på NIVÅ, inte lutning (se _kamin_episode).
         # Lutningsvakten ser bara flanken; en brasa håller rummet 1,5-2 K över
@@ -1395,8 +1409,9 @@ def control_loop():
                                + ("vädring? rumstemp faller"
                                   if (reg.get("slope") or 0) < 0
                                   else "kamin/ugn? rumstemp stiger")
-                               + f" mer än "
-                               f"{a.get('learn_slope_max_c_h', 0.3)} C/h - "
+                               + " mer än "
+                               f"{reg.get('slope_max_c_h') or a.get('learn_slope_max_c_h')}"
+                               " C/h (golv för rumsgivarens kvantisering) - "
                                "bias och balanseffekt lär inte under händelsen")
                 elif reg.get("frozen") and reg.get("would_learn"):
                     # v0.22: värdetabilt meddelande per orsak; log_change
