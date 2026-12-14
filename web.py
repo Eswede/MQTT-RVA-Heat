@@ -239,6 +239,13 @@ nav.bottom svg{width:23px;height:23px}
 @media(max-width:600px){
  /* passage i sidled ar alltid ett fel pa en telefon */
  td,th{white-space:normal;overflow-wrap:anywhere}
+ /* v1.7.8: backdrop-blur ar den dyraste effekten pa mobil-GPU. Pa sma
+    skarmar syns knappt skillnaden - sank blurren dar, hall desktop som den ar */
+ .card,header,nav.bottom,.hero{
+  -webkit-backdrop-filter:blur(8px) saturate(140%);
+  backdrop-filter:blur(8px) saturate(140%)}
+ .chip{-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+ .hero img{transform:scale(1.1);filter:blur(1px) saturate(1.05) brightness(.72)}
 }
 @media(min-width:820px){
  body{padding-bottom:0}
@@ -676,8 +683,13 @@ def static_file(fname: str):
             or p.suffix.lower() not in _STATIC_TYPES
             or not (_STATIC_DIR / p.name).is_file()):
         return HTMLResponse("finns inte", status_code=404)
+    # v1.7.8: browser-cache sa statiska filer inte laddas om varje besok.
+    # Bilder/ikoner kan ligga lange; js/sw ska synas snabbt vid uppdatering.
+    suffix = p.suffix.lower()
+    max_age = 300 if suffix in (".js", ".webmanifest") else 86400
     return FileResponse(_STATIC_DIR / p.name,
-                        media_type=_STATIC_TYPES[p.suffix.lower()])
+                        media_type=_STATIC_TYPES[suffix],
+                        headers={"Cache-Control": f"public, max-age={max_age}"})
 
 
 @app.get("/api/state")

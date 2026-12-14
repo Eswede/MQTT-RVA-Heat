@@ -136,9 +136,10 @@ def _seed_modules():
                 self.status_code = status_code
 
         class _FileResponse:
-            def __init__(self, filename, media_type=None):
+            def __init__(self, filename, media_type=None, headers=None):
                 self.filename = filename          # fildelaren i teststubben
                 self.media_type = media_type
+                self.headers = headers or {}
 
         class _JSONResponse:
             def __init__(self, content=None, status_code=200):
