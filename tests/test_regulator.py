@@ -904,7 +904,7 @@ def test_load_config_backfills_old_config():
                  "bands": {"-5": 0.3}, "p_bal": {"-5": 3.9},
                  "max_correction_c": 3.0, "sample_max_age_s": 1800},
     }
-    app.CONFIG_PATH.write_text(json.dumps(old, ensure_ascii=False))
+    app.state.CONFIG_PATH.write_text(json.dumps(old, ensure_ascii=False))
     try:
         cfg = app.load_config()
         assert cfg["auto"]["power_skip_kw"] == 8.0       # nyckeln fylld
@@ -919,7 +919,7 @@ def test_load_config_backfills_old_config():
         assert cfg["mqtt"]["host"] == "192.168.8.149"      # och inget raderat
         assert cfg["auto"]["bands"]["-5"] == 0.3
     finally:
-        app.CONFIG_PATH.unlink(missing_ok=True)
+        app.state.CONFIG_PATH.unlink(missing_ok=True)
         app.load_config()   # globalen i modulen rördes inte; disk rensad
 
 # ---------------------------------------------------------------------------
@@ -1657,8 +1657,8 @@ def test_config_falls_back_to_bak_v024():
     try:
         app.save_config(app.CONFIG)          # skapar config.json
         app.save_config(app.CONFIG)          # ...och config.bak
-        assert app.CONFIG_BAK.exists()
-        app.CONFIG_PATH.write_text("")       # "strömavbrott": tom fil
+        assert app.state.CONFIG_BAK.exists()
+        app.state.CONFIG_PATH.write_text("")       # "strömavbrott": tom fil
         cfg = app.load_config()
         assert cfg["injector"]["mode"] == saved_cfg["injector"]["mode"]
     finally:
@@ -1853,11 +1853,11 @@ def test_load_config_prunes_unknown_roles_v121():
     # "N rollkopplingar" - och skrevs tillbaka vid nästa save_config.
     import shutil
     d = Path(tempfile.mkdtemp(prefix="stale-"))
-    old_path, old_bak = app.CONFIG_PATH, app.CONFIG_BAK
+    old_path, old_bak = app.state.CONFIG_PATH, app.state.CONFIG_BAK
     try:
-        app.CONFIG_PATH = d / "config.json"
-        app.CONFIG_BAK = d / "config.bak"
-        app.CONFIG_PATH.write_text(json.dumps({
+        app.state.CONFIG_PATH = d / "config.json"
+        app.state.CONFIG_BAK = d / "config.bak"
+        app.state.CONFIG_PATH.write_text(json.dumps({
             "mqtt": {"host": "x"},
             "topics": {"fjv_energy_kwh": "fjv/kamstrup/values|energy",
                        "fjv_energy_mwh": "fjv/kamstrup/values|energy",
@@ -1872,15 +1872,15 @@ def test_load_config_prunes_unknown_roles_v121():
         assert set(cfg["topics"]) == set(app.ROLES)
         # ... och skräpet är borta ur FILEN också, annars upprepas varningen
         # vid varje start och nästa save_config skriver tillbaka det
-        saved = json.loads(app.CONFIG_PATH.read_text(encoding="utf-8"))
+        saved = json.loads(app.state.CONFIG_PATH.read_text(encoding="utf-8"))
         assert "fjv_energy_kwh" not in saved["topics"]
         assert saved["topics"]["fjv_energy_mwh"] == "fjv/kamstrup/values|energy"
         # en config utan skräp skrivs inte om i onödan
-        mtime = app.CONFIG_PATH.stat().st_mtime_ns
+        mtime = app.state.CONFIG_PATH.stat().st_mtime_ns
         app.load_config()
-        assert app.CONFIG_PATH.stat().st_mtime_ns == mtime
+        assert app.state.CONFIG_PATH.stat().st_mtime_ns == mtime
     finally:
-        app.CONFIG_PATH, app.CONFIG_BAK = old_path, old_bak
+        app.state.CONFIG_PATH, app.state.CONFIG_BAK = old_path, old_bak
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -1900,17 +1900,17 @@ def test_topic_prefix_migration_v100():
     # (annars byts topics tyst vid uppgradering); ny installation får default.
     import shutil
     d = Path(tempfile.mkdtemp(prefix="mig-"))
-    old = app.CONFIG_PATH
+    old = app.state.CONFIG_PATH
     try:
-        app.CONFIG_PATH = d / "config.json"
-        app.CONFIG_BAK = d / "config.bak"
-        app.CONFIG_PATH.write_text(json.dumps({"mqtt": {"host": "x"}}))
+        app.state.CONFIG_PATH = d / "config.json"
+        app.state.CONFIG_BAK = d / "config.bak"
+        app.state.CONFIG_PATH.write_text(json.dumps({"mqtt": {"host": "x"}}))
         assert app.load_config()["mqtt"]["topic_prefix"] == "mqtt-rva-heat"
-        app.CONFIG_PATH.unlink()
+        app.state.CONFIG_PATH.unlink()
         assert app.load_config()["mqtt"]["topic_prefix"] == "mqtt-rva-heat"
     finally:
-        app.CONFIG_PATH = old
-        app.CONFIG_BAK = old.with_suffix(".bak")
+        app.state.CONFIG_PATH = old
+        app.state.CONFIG_BAK = old.with_suffix(".bak")
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -2252,13 +2252,13 @@ def test_power_tap_kw_migrates_from_backup_key_v130():
     cfg["auto"].pop("power_tap_kw", None)
     cfg["auto"]["power_backup_kw"] = 20.0
     (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
-    old_path = app.CONFIG_PATH
-    app.CONFIG_PATH = d / "config.json"
+    old_path = app.state.CONFIG_PATH
+    app.state.CONFIG_PATH = d / "config.json"
     try:
         loaded = app.load_config()
         assert loaded["auto"]["power_tap_kw"] == 20.0
     finally:
-        app.CONFIG_PATH = old_path
+        app.state.CONFIG_PATH = old_path
 
 
 # ---------------------------------------------------------------------------
@@ -2445,12 +2445,12 @@ def test_max_correction_migrates_from_the_old_default_v141():
         cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
         cfg["auto"]["max_correction_c"] = old
         (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
-        old_path = app.CONFIG_PATH
-        app.CONFIG_PATH = d / "config.json"
+        old_path = app.state.CONFIG_PATH
+        app.state.CONFIG_PATH = d / "config.json"
         try:
             assert app.load_config()["auto"]["max_correction_c"] == want, old
         finally:
-            app.CONFIG_PATH = old_path
+            app.state.CONFIG_PATH = old_path
 
 
 # ---------------------------------------------------------------------------
@@ -2854,12 +2854,12 @@ def test_new_defaults_reach_an_existing_config_v172():
         cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
         cfg["auto"][key] = old
         (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
-        old_path = app.CONFIG_PATH
-        app.CONFIG_PATH = d / "config.json"
+        old_path = app.state.CONFIG_PATH
+        app.state.CONFIG_PATH = d / "config.json"
         try:
             got = app.load_config()["auto"][key]
         finally:
-            app.CONFIG_PATH = old_path
+            app.state.CONFIG_PATH = old_path
         assert got == new, (key, old, got)
 
         # (b) ett handjusterat varde lamnas i fred
@@ -2868,12 +2868,12 @@ def test_new_defaults_reach_an_existing_config_v172():
             cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
             cfg["auto"][key] = hand
             (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
-            old_path = app.CONFIG_PATH
-            app.CONFIG_PATH = d / "config.json"
+            old_path = app.state.CONFIG_PATH
+            app.state.CONFIG_PATH = d / "config.json"
             try:
                 got = app.load_config()["auto"][key]
             finally:
-                app.CONFIG_PATH = old_path
+                app.state.CONFIG_PATH = old_path
             assert got == hand, (key, hand, got)
 
     # defaultsen sjalva ar nu de nya (dvs en ny installation far ratt direkt)
@@ -2897,12 +2897,12 @@ def test_the_three_migrations_do_not_touch_other_keys_v172():
     cfg["auto"]["bands"] = {"-10": -2.57, "-5": -1.443}
     cfg["auto"]["k_p"] = 0.7
     (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
-    old_path = app.CONFIG_PATH
-    app.CONFIG_PATH = d / "config.json"
+    old_path = app.state.CONFIG_PATH
+    app.state.CONFIG_PATH = d / "config.json"
     try:
         got = app.load_config()["auto"]
     finally:
-        app.CONFIG_PATH = old_path
+        app.state.CONFIG_PATH = old_path
     assert got["bands"] == {"-10": -2.57, "-5": -1.443}
     assert got["k_p"] == 0.7
 

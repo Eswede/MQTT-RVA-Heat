@@ -8,7 +8,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 # alla toppnivå-*.py måste med (regressionstest i tests/ hindrar att någon glöms)
-COPY app.py regulator.py .
+COPY app.py regulator.py state.py config.py store.py mqtt_bus.py weather.py control.py web.py .
 COPY static ./static
 RUN useradd --system --no-create-home app \
     && mkdir /data && chown app:app /data
