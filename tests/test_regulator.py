@@ -2831,3 +2831,156 @@ def test_band_ref_falls_back_safely_v171():
         reg, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
                                    -14.0, None, None, now, 0.0, band_ref=bad)
         assert reg["band"] == -15       # kold gäller när band_ref inte duger
+
+
+# ---------------------------------------------------------------------------
+# v1.7.2: nya defaultvarden nar fram till en BEFINTLIG config, och
+# kurvkommissioneringen vagrar kommissionera ett minne som inte ar en rat linje
+#
+# Bakgrund (Eriks config.json 14/12): forknippningen var att de tva forsta
+# andringarna aldrig nadde honom - merge() fyller bara SAKNADE nycklar, och
+# configen hade redan 1800 / 0,3 / 3,0. Har ligger de kvar for alltid.
+# ---------------------------------------------------------------------------
+
+def test_new_defaults_reach_an_existing_config_v172():
+    """De tre gamla defaultsen hojs vid start; handjusterade varden lams i fred.
+
+    3,0 / 1800 / 0,3 ar EXAKT de gamla defaults som var i drift nar felet
+    upptacktes, sa de kan inte vara medvetna val. Allt annat ar ett val.
+    """
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+    old_new = (("max_correction_c", 3.0, 10.0),
+               ("avg_window_s", 1800, 10800),
+               ("learn_slope_max_c_h", 0.3, 0.8))
+    for key, old, new in old_new:
+        # (a) den gamla defaulten -> hojs
+        d = _P(_tf.mkdtemp(prefix="mrh-v172-"))
+        cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+        cfg["auto"][key] = old
+        (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+        old_path = app.CONFIG_PATH
+        app.CONFIG_PATH = d / "config.json"
+        try:
+            got = app.load_config()["auto"][key]
+        finally:
+            app.CONFIG_PATH = old_path
+        assert got == new, (key, old, got)
+
+        # (b) ett handjusterat varde lamnas i fred
+        for hand in (900, 3600, 7200) if key == "avg_window_s" else (5.0, 12.0):
+            d = _P(_tf.mkdtemp(prefix="mrh-v172-"))
+            cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+            cfg["auto"][key] = hand
+            (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+            old_path = app.CONFIG_PATH
+            app.CONFIG_PATH = d / "config.json"
+            try:
+                got = app.load_config()["auto"][key]
+            finally:
+                app.CONFIG_PATH = old_path
+            assert got == hand, (key, hand, got)
+
+    # defaultsen sjalva ar nu de nya (dvs en ny installation far ratt direkt)
+    a = app.DEFAULT_CONFIG["auto"]
+    assert a["max_correction_c"] == 10.0
+    assert a["avg_window_s"] == 10800
+    assert a["learn_slope_max_c_h"] == 0.8
+
+
+def test_the_three_migrations_do_not_touch_other_keys_v172():
+    """Migreringen far inte rora nagon annan nyckel - sarskilt inte bandminnet,
+    som ar inlart och dyrt att bygga upp igen."""
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+    d = _P(_tf.mkdtemp(prefix="mrh-v172-"))
+    cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+    cfg["auto"]["max_correction_c"] = 3.0
+    cfg["auto"]["avg_window_s"] = 1800
+    cfg["auto"]["learn_slope_max_c_h"] = 0.3
+    cfg["auto"]["bands"] = {"-10": -2.57, "-5": -1.443}
+    cfg["auto"]["k_p"] = 0.7
+    (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+    old_path = app.CONFIG_PATH
+    app.CONFIG_PATH = d / "config.json"
+    try:
+        got = app.load_config()["auto"]
+    finally:
+        app.CONFIG_PATH = old_path
+    assert got["bands"] == {"-10": -2.57, "-5": -1.443}
+    assert got["k_p"] == 0.7
+
+
+def test_commission_refuses_an_inconsistent_memory_v172():
+    """Ett minne som inte ar en rat linje i (20 - kold) kan ingen kurva uttrycka.
+
+    Eriks config 14/12: {-15: +0,74, -10: -2,57, -5: -1,44, 0: -0,07} sager att
+    huset behover MER varme vid -15 an vid -10. Residualen 1,17 K ar 20-100
+    ganger ett friskt minne (0,01-0,06). Da ska verktyget saga ifran i stallet
+    for att foresla en rad 64 ur bruset.
+    """
+    o = app.commission_curve({"-15": 0.737, "-10": -2.57,
+                              "-5": -1.443, "0": -0.07})
+    assert o["consistent"] is False
+    assert o["mode"] == "none"
+    assert o["tvw_table"] == []                    # inget forslag alls
+    assert "går INTE att förklara" in o["hint"]
+    assert "nollställ det" in o["hint"]
+    # inget foretagsamt: raderna star kvar dar de star
+    assert o["shift_change_k"] == 0.0
+    assert o["s1_change"] == 0.0
+
+    # ett friskt, plant minne passerar - det ar vara uppmatta -1,3 K
+    ok = app.commission_curve({"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                               "0": -1.32, "5": -1.28})
+    assert ok["consistent"] is True and ok["mode"] == "shift"
+    assert ok["residual_k"] <= 0.1 and ok["shift_change_k"] == -1.3
+
+    # ett friskt, LUTANDE minne passerar ocksa. Spridningen ar 1,8 K - en
+    # riktig lutning har per definition stor spridning, sa spridningen far
+    # aldrig vara provet (det var fel i ett forsta utkast).
+    tilt = app.commission_curve({"-15": -2.4, "-10": -1.9, "-5": -1.3,
+                                 "0": -1.0, "5": -0.6})
+    assert tilt["consistent"] is True and tilt["mode"] == "pair"
+    assert tilt["corr_spread"] > 1.5               # ...och anda godkand
+
+
+def test_commission_always_reports_consistency_v172():
+    """Faltets ska alltid finnas - aven helt utan minne - sa att vyn kan lita
+    pa det utan att krascha pa en KeyError."""
+    for bands in ({}, None, {"-5": -1.3}):
+        o = app.commission_curve(bands)
+        assert o["consistent"] is True             # tomt minne ar inte fel
+
+
+def test_dashboard_hides_the_advice_for_an_inconsistent_memory_v172():
+    """Stodjer vyn ut ett forslag pa ett kontaminerat minne ar det varre an
+    ingen rad alls: da staller man in en kurva efter en brasa."""
+    app.CONFIG["mqtt"]["host"] = "broker.test"
+    saved_bands = dict(app.CONFIG["auto"].get("bands") or {})
+    saved_last = app._state.get("last_reg")
+    try:
+        app._state["last_reg"] = None
+        app.CONFIG["auto"]["bands"] = {"-15": 0.737, "-10": -2.57,
+                                       "-5": -1.443, "0": -0.07}
+        content = app.dashboard().content
+        assert "Kurvkommissionering" in content
+        assert "går INTE att förklara" in content
+        assert "Föreslaget" not in content          # ingen tabell med rad 60/64
+        assert "gasa och bromsa" not in content     # ingen "återstår ±x K"
+
+        app.CONFIG["auto"]["bands"] = {}
+        empty = app.dashboard().content
+        assert "Kurvkommissionering" in empty
+        assert "Föreslaget" not in empty            # tomt minne: inget att röra
+
+        app.CONFIG["auto"]["bands"] = {"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                                       "0": -1.32, "5": -1.28}
+        good = app.dashboard().content
+        assert "Föreslaget" in good and "gasa och bromsa" in good
+    finally:
+        app.CONFIG["auto"]["bands"] = saved_bands
+        app._state["last_reg"] = saved_last
+        app.CONFIG["mqtt"]["host"] = ""

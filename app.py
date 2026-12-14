@@ -325,16 +325,31 @@ def load_config() -> dict:
     # Star det exakt 3,0 i en befintlig config.json ar det den gamla defaulten
     # (inte ett handjusterat varde), sa da hojer vi den och sager till. Har
     # nagon satt nagot annat lamnar vi det i fred.
+    # v1.7.2: merge() fyller bara SAKNADE nycklar - en befintlig config.json
+    # behaller sina gamla varden for alltid. Nya defaultvarden nar alltsa
+    # aldrig en befintlig installation. De tre nedan ar exakt de gamla
+    # defaultsen, sa vi hojer dem och sager till; allt annat lämnas i fred.
+    # (Upptackt pa Eriks config 14/12: avg_window_s 1800 och
+    # learn_slope_max_c_h 0,3 lag kvar trots att v1.7.0 andrade defaultsen.)
     migrated = False
     if isinstance(cfg.get("auto"), dict):
-        old_mx = cfg["auto"].get("max_correction_c")
-        if old_mx is not None:
+        for key, old, new, why in (
+                ("max_correction_c", 3.0, 10.0,
+                 "gammal default var +/-2,9 K framledning, nu +/-9,75 K"),
+                ("avg_window_s", 1800, 10800,
+                 "30 min rymde 0-1 prov av en givare som rapporterar var 50:e "
+                 "minut; 3 h rymmer 3-4"),
+                ("learn_slope_max_c_h", 0.3, 0.8,
+                 "0,3 K/h gick inte att skilja fran givarens 0,2 C-"
+                 "kvantisering")):
+            cur = cfg["auto"].get(key)
+            if cur is None:
+                continue
             try:
-                if abs(float(old_mx) - 3.0) < 1e-9:
-                    cfg["auto"]["max_correction_c"] = 10.0
+                if abs(float(cur) - old) < 1e-9:
+                    cfg["auto"][key] = new
                     migrated = True
-                    log("max_correction_c 3,0 -> 10,0 K (gammal default var "
-                        "+/-2,9 K framledning, nu +/-9,75 K)")
+                    log(f"{key} {old:g} -> {new:g} ({why})")
             except (TypeError, ValueError):
                 pass
     merge(cfg, DEFAULT_CONFIG)
@@ -2189,33 +2204,45 @@ def dashboard():
             f"<tr><td>{r['ute_c']:+.0f} \u00b0C</td><td>{r['now_c']:.1f} \u00b0C</td>"
             f"<td>{r['new_c']:.1f} \u00b0C</td><td>{r['delta_k']:+.1f} K</td></tr>"
             for r in cc["tvw_table"])
-        commission = ("<h2>Kurvkommissionering (RVA:ns egna inställningar)</h2>"
+        head = ("<h2>Kurvkommissionering (RVA:ns egna inställningar)</h2>"
                 "<p class=\"muted\">Bandminnet är regulatorns svar på hur mycket "
                 "den måste korrigera per köldfaktorband. Är kurvan rätt är svaret "
                 "noll — då behövs bara gas och broms. Verktyget räknar om "
                 "minnet till RVA:ns egna parametrar. <b>Det rör ingenting</b>; "
-                "du ställer själv in värdena på enheten.</p>"
-                f"<table><tr><th>Rad</th><th>Nu</th><th>Föreslaget</th>"
-                f"<th>Ändring</th></tr>"
-                f"<tr><td>60 — lutning S1 (3.15)</td><td>{cc['s1_current']}</td>"
-                f"<td>{cc['s1_recommended']}</td><td>{cc['s1_change']:+.2f}</td></tr>"
-                f"<tr><td>64 — parallellförskjutning (4.14)</td>"
-                f"<td>{cc['shift_current_k']:+.1f} K</td>"
-                f"<td>{cc['shift_recommended_k']:+.1f} K</td>"
-                f"<td>{cc['shift_change_k']:+.1f} K</td></tr></table>"
-                f"<p class=\"muted\">{cc['hint']}.</p>"
-                + (f"<table><tr><th>Utetemp</th><th>Framledning nu</th>"
-                   f"<th>Efter</th><th>Ändring</th></tr>{cc_rows}</table>"
-                   if cc_rows else "")
-                + f"<p class=\"muted\">Inlärda band: {cc['n']} st, "
-                f"medelkorrigering {cc['corr_mean']:+.2f} °C, spridning "
-                f"{cc['corr_spread']:.2f} °C. Efter kommissioneringen återstår "
-                f"<b>±{cc['left_for_regulator_k']:.1f} °C</b> för regulatorn "
-                "att gasa och bromsa med"
-                + (" — lutningen är nu i praktiken rätt."
-                   if cc["mode"] == "shift"
-                   else " — båda raderna behöver justeras.")
-                + "</p>")
+                "du ställer själv in värdena på enheten.</p>")
+        bands_note = (f"<p class=\"muted\">Inlärda band: {cc['n']} st, "
+                      f"medelkorrigering {cc['corr_mean']:+.2f} °C, spridning "
+                      f"{cc['corr_spread']:.2f} °C, rest {cc['residual_k']:.2f} K "
+                      "kring bästa räta linje.</p>")
+        if not cc.get("consistent", True) or cc["mode"] not in ("shift", "pair"):
+            # v1.7.2: ett minne som inte är en rät linje går inte att
+            # kommissionera, och ett tomt minne har inget att kommissionera.
+            # Visa då INGET förslag - bara beskedet.
+            commission = (head
+                          + f"<p class=\"muted\"><b>{cc['hint']}.</b></p>"
+                          + bands_note)
+        else:
+            commission = (head
+                    + "<table><tr><th>Rad</th><th>Nu</th><th>Föreslaget</th>"
+                    "<th>Ändring</th></tr>"
+                    f"<tr><td>60 — lutning S1 (3.15)</td><td>{cc['s1_current']}</td>"
+                    f"<td>{cc['s1_recommended']}</td><td>{cc['s1_change']:+.2f}</td></tr>"
+                    f"<tr><td>64 — parallellförskjutning (4.14)</td>"
+                    f"<td>{cc['shift_current_k']:+.1f} K</td>"
+                    f"<td>{cc['shift_recommended_k']:+.1f} K</td>"
+                    f"<td>{cc['shift_change_k']:+.1f} K</td></tr></table>"
+                    f"<p class=\"muted\">{cc['hint']}.</p>"
+                    + (f"<table><tr><th>Utetemp</th><th>Framledning nu</th>"
+                       f"<th>Efter</th><th>Ändring</th></tr>{cc_rows}</table>"
+                       if cc_rows else "")
+                    + bands_note
+                    + f"<p class=\"muted\">Efter kommissioneringen återstår "
+                    f"<b>±{cc['left_for_regulator_k']:.1f} °C</b> för regulatorn "
+                    "att gasa och bromsa med"
+                    + (" — lutningen är nu i praktiken rätt."
+                       if cc["mode"] == "shift"
+                       else " — båda raderna behöver justeras.")
+                    + "</p>")
     if _state.get("last_reg"):
         lg = _state["last_reg"]
         reg_status = (f'<div class="card"><span>Senaste reglering</span>'

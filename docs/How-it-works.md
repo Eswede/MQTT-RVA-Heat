@@ -216,6 +216,59 @@ measured (`room = 21.94 + 0.092 x outdoor`, about 2 400 kr/yr). The tool also
 reports `left_for_regulator_k`: what remains for gas and brake once the curve
 is commissioned.
 
+### A new default never reaches an old install (v1.7.2)
+
+`load_config()` fills in **missing** keys and nothing else. Once a key exists
+in `config.json`, whatever value it holds wins forever - so changing a default
+in code does nothing for anyone already running. Found on the 14 Dec config,
+which still carried `avg_window_s: 1800`, `learn_slope_max_c_h: 0.3` and
+`max_correction_c: 3.0` days after v1.7.0 and v1.4.1 shipped: both fixes were
+in the image and neither was in effect.
+
+Three values are now migrated at start-up, and only when they hold **exactly
+the old default**:
+
+| Key | Old | New | Why |
+|---|---|---|---|
+| `max_correction_c` | 3.0 | 10.0 | old code allowed +/-2.9 K supply, not +/-9.75 K |
+| `avg_window_s` | 1800 | 10800 | 30 min held 0-1 samples at a 50-min cadence |
+| `learn_slope_max_c_h` | 0.3 | 0.8 | 0.3 K/h was inside the sensor's 0.2 C quantisation |
+
+A hand-set value is never touched - 900 s stays 900 s. The pattern is the same
+one used for `power_backup_kw -> power_tap_kw` (v1.3.0) and for
+`max_correction_c` (v1.4.1), and the reason is the same: **an old default is
+not a setting.** Every migration logs the old value, the new value and why.
+
+### A curve cannot explain everything (v1.7.2)
+
+`commission_curve()` now refuses to commission a band memory that a straight
+line in `(20 - koldfaktor)` cannot describe. A real curve error **is** a
+straight line: too much or too little heat, possibly growing with cold. A
+memory that instead says *"we need more heat at -15 C than at -10 C"* is not a
+curve error - no setting on rows 60/64 can produce it. It is a memory that
+learned from fires and broken guards.
+
+The test is the **residual**, the mean distance to the best-fit line:
+
+| Memory | Residual |
+|---|---|
+| healthy, flat (the measured -1.3 K) | 0.01 K |
+| healthy, tilted | 0.06 K |
+| the 14 Dec config | **1.17 K** |
+
+Twenty to a hundred times the healthy value, so the threshold (0.8 K) is not a
+tuned number - anything between 0.1 and 1.0 gives the same verdict. The
+**spread** is deliberately *not* part of the test: a genuine tilt has a large
+spread by definition (1.8 K in the tilted test case), and rejecting large
+spreads would block exactly the job the tool exists to do.
+
+With an inconsistent memory the tool returns `mode: none`, an empty supply
+temperature table, and says so; the dashboard shows the warning **instead of**
+a suggestion. On the 14 Dec config the unguarded tool would have recommended
+**row 64 = -0.8 K** from a memory containing the 12 Dec fire - a number that
+would have been entered on the unit, where the regulator cannot reach it once
+it is wrong.
+
 ### What the regulator must not get wrong (v1.5.0)
 
 Three properties, each measured on the 7-13 Dec series:

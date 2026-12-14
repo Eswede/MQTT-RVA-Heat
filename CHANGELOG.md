@@ -627,3 +627,43 @@ och som tar bort de sätt den kunde ljuga på.
 - 2 nya tester: att samma `ute` med olika vind hamnar i samma band (och att
   gamla beteendet gäller utan `band_ref`), samt att ett oanvändbart `band_ref`
   faller tillbaka på köldfaktorn i stället för att krascha.
+
+
+## v1.7.2 (2026-12-14)
+- **NYA DEFAULTVÄRDEN NÅR ALDRIG EN BEFINTLIG INSTALLATION.** `merge()` i
+  `load_config()` fyller bara **saknade** nycklar. Har `config.json` redan
+  `avg_window_s`, `learn_slope_max_c_h` och `max_correction_c` ligger de kvar
+  för alltid — hur många nya defaults som helst kan läggas till ovanpå. Det
+  upptäcktes på Eriks config 14/12: där stod fortfarande **1800 / 0,3 / 3,0**,
+  dvs v1.7.0:s och v1.4.1:s ändringar hade aldrig nått honom, trots att båda
+  varit i drift i dagar. Migreringen höjer nu de tre **exakt gamla
+  defaultvärdena** (3,0 → 10,0 · 1800 → 10800 · 0,3 → 0,8) och skriver varför i
+  loggen. Allt annat är ett medvetet val och lämnas i fred — även bandminnet.
+  Mönstret är detsamma som `power_backup_kw → power_tap_kw` (v1.3.0) och
+  `max_correction_c` (v1.4.1): **en gammal default är inte en inställning.**
+- **KURVKOMMISSIONERINGEN VÄGRAR KOMMISSIONERA ETT KONTAMINERAT MINNE.**
+  `commission_curve()` fick `consistent`: en rät linje i (20 − köldfaktor) ska
+  förklara bandminnet, annars är minnet inte ett kurvfel utan ett minne som
+  lärt sig av brasor och trasiga vakter. Provet är **residualen** (medelavstånd
+  till bästa räta linje), inte spridningen.
+  - Friska minnen i testerna: residual **0,01** (plant) och **0,06** (lutande).
+  - Eriks config: `{-15: +0,74, −10: −2,57, −5: −1,44, 0: −0,07}` → residual
+    **1,17 K**, spridning 3,31 K. Minnet säger att huset behöver **mer** värme
+    vid −15 än vid −10, vilket ingen kurva kan uttrycka.
+  - Utan spärren hade verktyget föreslagit **rad 64 = −0,8 K** — ur ett minne
+    som innehåller brasan 12/12. Nu blir svaret `mode: none`, tom tabell och
+    beskedet "nollställ det och låt regulatorn lära om".
+  - Ett första utkast krävde också **liten spridning** (`≤ max(1,5; 0,45·4,5)`).
+    Det var fel och togs bort innan commit: en riktig lutning har per
+    definition stor spridning över registret (testfallet ligger på 1,8 K) — den
+    regeln hade blockerat precis det verktyget finns för att göra.
+- Vyn (`bands_and_status`) visar **ingen** rad 60/64-tabell när minnet är
+  inkonsekvent, bara beskedet. Ett förslag man inte kan lita på är värre än
+  inget förslag: då ställer man in en kurva efter en brasa och låser in felet i
+  enheten, där regulatorn inte kommer åt det.
+- 5 nya tester: att de tre gamla defaultsen höjs (och att handjusterade värden
+  som 900/3600/7200 s lämnas i fred), att migreringen inte rör bandminnet eller
+  `k_p`, att ett inkonsekvent minne ger `mode: none` + tom tabell medan både
+  plant och lutande friskt minne passerar, att `consistent` alltid finns med
+  (även utan minne, så vyn inte kan krascha på `KeyError`), samt att vyn
+  döljer förslaget.

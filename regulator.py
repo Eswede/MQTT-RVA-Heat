@@ -261,6 +261,7 @@ def commission_curve(bands, band_size=5, s1=13.0, shift_k=0.0,
     n = len(pts)
     out = {"n": n, "corr_mean": 0.0, "corr_spread": 0.0, "slope_b": 0.0,
            "residual_k": 0.0, "mode": "none", "ready": False,
+           "consistent": True,
            "s1_current": round(s1, 2), "s1_recommended": round(s1, 2),
            "s1_change": 0.0, "shift_current_k": round(shift_k, 2),
            "shift_recommended_k": round(shift_k, 2), "shift_change_k": 0.0,
@@ -288,6 +289,20 @@ def commission_curve(bands, band_size=5, s1=13.0, shift_k=0.0,
     out["ready"] = n >= max(2, int(min_bands))
 
     S = s1 / 10.0
+    # v1.7.2: KAN MINNET ENS FORKLARAS AV EN KURVA?
+    # Provet ar residualen, inte spridningen. En riktig korrigering FAR vara
+    # stor - det ar hela poangen med kommissioneringen - men den ska folja en
+    # rat linje i (20 - kold), for det ar vad en kurva kan uttrycka. Ett
+    # halsosamt minne lamnar tiondelar (0,01-0,06 i testerna). Eriks config
+    # 14/12 hade {-15: +0,74, -10: -2,57, -5: -1,44, 0: -0,07} med residual
+    # 1,17 K, dvs 20-100 ganger mer: minnet sager att huset behover MER varme
+    # vid -15 an vid -10, och det kan ingen kurva gora. Da ska verktyget
+    # vagra i stallet for att foresla en rad 64 ur bruset.
+    # (Forsta utkastet kravde ocksa liten spridning. Det var fel: en riktig
+    # lutning har per definition stor spridning over registret.)
+    spread = out["corr_spread"]
+    resid = out["residual_k"]
+    out["consistent"] = resid <= 0.8
     s1_pair = s1 * (1.0 + 0.75 * b)
     tilt = abs(s1_pair - s1)
     if tilt < 0.5:
@@ -306,6 +321,15 @@ def commission_curve(bands, band_size=5, s1=13.0, shift_k=0.0,
         out["left_for_regulator_k"] = out["residual_k"]
         out["hint"] = ("bandminnet lutar systematiskt - rad 60 och rad 64 "
                        "justeras som ett par")
+    if not out["consistent"]:
+        # viktigast av allt: säga till när siffrorna inte betyder något
+        out["mode"] = "none"
+        out["hint"] = (f"bandminnet går INTE att förklara med en kurva "
+                       f"(rest {resid:.1f} K kring bästa räta linje, "
+                       f"spridning {spread:.1f} K) — nollställ det och låt "
+                       "regulatorn lära om innan du rör rad 60 eller 64")
+        out["tvw_table"] = []
+        return out
     if not out["ready"]:
         out["hint"] = (f"bara {n} band - låt regulatorn lära fler innan du rör "
                        "S1; parallellförskjutningen går att lita på redan nu")
