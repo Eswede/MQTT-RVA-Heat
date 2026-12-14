@@ -488,3 +488,40 @@ och som tar bort de sätt den kunde ljuga på.
   `auto_regulate`, kamin-utslaget (storlek, frigöring, tak, att det aldrig
   värmer) och anti-windup i båda riktningarna. Tre befintliga tester
   uppdaterade där den gamla klippningen nu ersatts av anti-windup.
+
+
+## v1.6.0 (2026-12-14)
+- **KURVKOMMISSIONERING.** Målet är att RVA:n ska ha rätt kurva så att
+  regulatorn bara behöver gasa och bromsa. Ny ren funktion
+  `commission_curve()` räknar om det inlärda bandminnet till RVA:ns **egna**
+  parametrar och visar resultatet på Hem:
+
+  | Rad | Vad | Register |
+  |---|---|---|
+  | 60 | lutning S1 (x10; 13 = 1,30) | 3.15 |
+  | 64 | parallellförskjutning, -4,5...+4,5 K | 4.14 |
+
+  Matematiken: med `corr = a + b*(20 - TAgem)` blir `TVw_var` identisk med
+  RVA:ns egen formel om `P = 0,75*S*a` och `S' = S*(1 + 0,75*b)`. En konstant
+  del blir parallellförskjutning, en temperaturberoende del blir lutning.
+  **Vi kan bara flytta kurvan parallellt** via QAC31-emuleringen - lutningen
+  sitter i rad 60 och måste ställas på enheten.
+- Två svar beroende på om minnet lutar: `|dS1| < 0,5` ger bara rad 64, och då
+  är `P = 0,75*S*medel(corr)` (huset ligger rätt i hela registret). Annars
+  rad 60 och 64 som ett **par**, där den raka linjens intercept blir P.
+  Eftersom interceptet är värdet vid TAgem = 20 C - lätt att feltolka -
+  skickar funktionen alltid med en tabell över vad ändringen gör vid
+  -20...+5 C utetemperatur. Negativ delta = lägre framledning.
+- Verifierat mot det kända felet: ett plant bandminne på -1,33 C ger
+  rad 64 = **-1,3 K** över hela registret - dvs precis det stående fel vi mätte
+  upp (`room = 21,94 + 0,092*outdoor`, ca 2 400 kr/år).
+- Nya nycklar i `auto` för RVA:ns faktiska läge: `rva_s1` (13,0),
+  `rva_shift_k` (0,0), `rva_shift_max_k` (4,5), `rva_s1_min` (2,5),
+  `rva_s1_max` (40,0). Verktyget räknar **relativt** nuvarande läge, så en
+  andra justering räknas därifrån och inte från noll.
+- Rapporterar också `left_for_regulator_k`: hur mycket som återstår för
+  regulatorn att gasa och bromsa med när kurvan är kommissionerad.
+- 6 nya tester: plant minne ger bara förskjutning (och rätt K), lutande minne
+  ger par med temperaturberoende delta, att den vägrar gissa på för få band,
+  klämning mot RVA:ns gränser (rad 64 +/-4,5 K, rad 60 2,5...40,0), att den
+  räknar relativt nuvarande läge, och att Hem-sidan visar blocket.

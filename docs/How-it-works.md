@@ -95,6 +95,49 @@ Two things follow, and they are easy to confuse:
 `auto.max_power_correction_c` (3.0 K) is separate on purpose: the inner power
 loop works in minutes, not hours, and must not inherit the new 10 K.
 
+### Two loops, not one (v1.6.0)
+
+The goal is that the RVA **itself** carries the curve, so the regulator only
+has to gas and brake a little. Those are two loops with different authorities
+and different timescales:
+
+| | Who | How often | Size |
+|---|---|---|---|
+| The curve (S1 + row 64) | you, on the unit | once per season | 1-4 K |
+| Gas / brake | the regulator | minutes to hours | +/-1-2 K |
+| Fireplace deflection | the regulator | episodes | up to +/-10 K |
+
+**We can only shift the curve in parallel.** We fake an outdoor temperature,
+and `TVw = 20 + (S1/10) x (20 - TAgem)`, so an offset in `inject` gives
+`dTVw = 0.75 x (S1/10) x d-inject` - a constant shift, independent of outdoor
+temperature. **The slope lives in row 60 (section 3.15) and must be set on the
+unit.**
+
+`commission_curve()` reads the learned band memory and turns it back into the
+RVA's own parameters:
+
+| Row | What | Register |
+|---|---|---|
+| 60 | slope S1 (x10; 13 = 1.30) | 3.15 |
+| 64 | parallel shift, -4.5...+4.5 K | 4.14 |
+
+With `corr = a + b x (20 - TAgem)` the controller's own formula becomes
+identical to the RVA's when `P = 0.75 x S x a` and `S' = S x (1 + 0.75 x b)`:
+a constant part is a parallel shift, a temperature-dependent part is a slope.
+
+If the memory does not tilt (`|dS1| < 0.5`) only row 64 is moved, and
+`P = 0.75 x S x mean(corr)` - the house is then right across the whole range.
+If it does tilt, rows 60 and 64 move as a **pair**, and the straight line's
+intercept becomes P. Because that intercept is the value at `TAgem = 20 C` -
+easy to misread - the function always returns a table of what the change does
+at -20...+5 C outdoor. Negative delta means a lower supply temperature.
+
+Validated against the known error: a flat band memory at -1.33 C gives
+**row 64 = -1.3 K** across the range, which is exactly the standing error we
+measured (`room = 21.94 + 0.092 x outdoor`, about 2 400 kr/yr). The tool also
+reports `left_for_regulator_k`: what remains for gas and brake once the curve
+is commissioned.
+
 ### What the regulator must not get wrong (v1.5.0)
 
 Three properties, each measured on the 7-13 Dec series:

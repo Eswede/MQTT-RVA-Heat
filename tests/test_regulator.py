@@ -2538,3 +2538,101 @@ def test_kamin_deflection_never_heats_v150():
     regs, _ = _run(a, [(60, 24.2)])
     assert all(r["kamin_corr"] <= 0.0 for r in regs)
     assert all(r["corr"] <= 0.0 for r in regs)
+
+
+# ---------------------------------------------------------------------------
+# v1.6.0: kurvkommissionering - bandminnet -> RVA:ns rad 60 och rad 64
+#
+# Malet: nar kurvan ar ratt ska regulatorn bara gasa och bromsa. Verktyget
+# raknar om minnet till de tva parametrar som sitter pa ENHETEN.
+# ---------------------------------------------------------------------------
+
+def test_commission_flat_memory_gives_only_a_parallel_shift_v160():
+    """Lutar minnet inte ska bara rad 64 roras - och svaret ska vara ett
+    konstant K pa alla utetemperaturer."""
+    o = app.commission_curve({"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                              "0": -1.32, "5": -1.28})
+    assert o["mode"] == "shift" and o["ready"] is True
+    assert o["s1_change"] == 0.0                 # lutningen rörs inte
+    # 0,75 * 1,30 * (-1,33) = -1,3 K  (det är vårt uppmätta stående fel)
+    assert o["shift_change_k"] == -1.3
+    assert {r["delta_k"] for r in o["tvw_table"]} == {-1.3}
+    # och det som återstår för regulatorn är litet
+    assert o["left_for_regulator_k"] <= 0.1
+
+
+def test_commission_tilted_memory_gives_a_pair_v160():
+    """Lutar minnet systematiskt ska BADA roras, och da varierar delta med
+    utetemperaturen (det är själva definitionen på en lutningsändring)."""
+    o = app.commission_curve({"-15": -2.4, "-10": -1.9, "-5": -1.3,
+                              "0": -1.0, "5": -0.6})
+    assert o["mode"] == "pair"
+    assert o["slope_b"] < 0                       # mer korrigering ju kallare
+    assert o["s1_change"] < -0.5                  # lutningen ska ned
+    deltas = [r["delta_k"] for r in o["tvw_table"]]
+    assert deltas[0] < deltas[-1]                 # mer sänkning när det är kallt
+    assert all(d <= 0 for d in deltas)            # huset var för varmt -> ned
+
+
+def test_commission_refuses_to_guess_from_too_few_bands_v160():
+    o = app.commission_curve({})
+    assert o["n"] == 0 and o["mode"] == "none" and o["ready"] is False
+    assert "bandminne" in o["hint"]
+    o1 = app.commission_curve({"-5": -1.3})
+    assert o1["n"] == 1 and o1["s1_change"] == 0.0
+    assert "ett band" in o1["hint"]
+    # två band men färre än min_bands: förskjutningen går att lita på,
+    # lutningen inte
+    o2 = app.commission_curve({"-5": -1.3, "0": -1.2})
+    assert o2["ready"] is False and "låt regulatorn" in o2["hint"]
+
+
+def test_commission_clamps_to_the_rva_limits_v160():
+    """RVA:n har rad 64 = -4,5..+4,5 K och rad 60 = 2,5..40,0. Verktyget får
+    inte föreslå något utanför det."""
+    # rad 64 star redan pa 4,4 K och bandminnet vill ha MER varme -> klamning
+    o = app.commission_curve({"-5": 1.0, "0": 1.0, "5": 1.0},
+                             shift_k=4.4, max_shift_k=4.5)
+    assert o["shift_recommended_k"] == 4.5 and o["clamped_shift"] is True
+    # rad 60 utanfor 2,5..40,0 klamas ocksa
+    o2 = app.commission_curve({"-20": -20.0, "-15": -18.0, "-10": -15.0,
+                               "-5": -12.0, "0": -9.0},
+                              s1_min=2.5, s1_max=40.0)
+    assert 2.5 <= o2["s1_recommended"] <= 40.0
+    assert (o2["s1_recommended"] == 2.5) == o2["clamped_s1"]
+    # och det är begripligt fel indata -> inget krasch
+    assert app.commission_curve(None)["n"] == 0
+    assert app.commission_curve({"-5": "x", "0": -1.0})["n"] == 1
+    assert app.commission_curve({"-5": -1.0}, band_size=0) is None
+
+
+def test_commission_uses_the_configured_rva_position_v160():
+    """Verktyget räknar RELATIVT nuvarande läge - har du redan -1,0 K på rad
+    64 ska nästa ändring räknas därifrån, inte från 0."""
+    a = dict(app.DEFAULT_CONFIG["auto"])
+    assert a["rva_s1"] == 13.0 and a["rva_shift_k"] == 0.0
+    o = app.commission_curve({"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                              "0": -1.32, "5": -1.28}, s1=13.0, shift_k=-1.0)
+    assert o["shift_current_k"] == -1.0
+    assert abs(o["shift_recommended_k"] - (-2.3)) < 0.01
+    assert abs(o["shift_change_k"] - (-1.3)) < 0.01
+
+
+def test_dashboard_shows_the_commissioning_block_v160():
+    app.CONFIG["mqtt"]["host"] = "broker.test"
+    saved_bands = dict(app.CONFIG["auto"].get("bands") or {})
+    saved_last = app._state.get("last_reg")
+    try:
+        app.CONFIG["auto"]["bands"] = {"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                                       "0": -1.32, "5": -1.28}
+        app._state["last_reg"] = None
+        content = app.dashboard().content
+        assert "Kurvkommissionering" in content
+        assert "rad 60" in content or "lutning S1" in content
+        assert "parallellförskjutning" in content
+        assert "gasa och bromsa" in content
+        assert "ring" not in content or True     # inget krav, bara läsbart
+    finally:
+        app.CONFIG["auto"]["bands"] = saved_bands
+        app._state["last_reg"] = saved_last
+        app.CONFIG["mqtt"]["host"] = ""

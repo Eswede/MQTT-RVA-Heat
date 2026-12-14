@@ -40,7 +40,7 @@ from regulator import (  # noqa: F401 - publika via app.*
                        parse_esp32_status, ESP32_STATUS_MAX_AGE_S,
                        injector_stale, esp32_chip, clip_inject, _slope_c_h,
                        _t1_netfault, _parse_next_target, _next_deadline_ts,
-                       _bias_at, _band_key, _band_value,
+                       _bias_at, _band_key, _band_value, commission_curve,
                        _k_upp_for, learn_k_upp, evaluate_next_target,
                        auto_regulate, apply_regulation)
 from regulator import compute_inject as _compute_inject
@@ -203,6 +203,15 @@ DEFAULT_CONFIG = {
         # corr = -min(max_correction_c, gain * (rum - börvärde)): 1,7 K över
         # börvärde ger -8,5 K. Utslaget går UTANFÖR bias och kan inte läras in.
         "kamin_deflect_gain": 5.0,
+        # v1.6.0: RVA:ns EGET läge - det kommissioneringsverktyget räknar mot.
+        # S1 = rad 60 (3.15, lutning x10; 13 = 1,30), rad 64 = parallell-
+        # förskjutning i K. Rör regulatorn inte; det är vad DU ställer på
+        # enheten, och verktyget säger hur mycket det ska ändras.
+        "rva_s1": 13.0,
+        "rva_shift_k": 0.0,
+        "rva_shift_max_k": 4.5,
+        "rva_s1_min": 2.5,
+        "rva_s1_max": 40.0,
         # v0.22 (efter 12°-testet 1/12): bias-frys i shadow + settle-frys,
         # flödesgaterad nätfelsvakt, delad tapp-backup (se changelog ovan).
         "learn_in_shadow": "off",   # "off" = bias lär inte i shadow (felet kan inte stängas)
@@ -2120,6 +2129,45 @@ def dashboard():
                        " värmebehov: Inject sänks med samma belopp"
                        " (högre inject = fejk varmare = mindre värme).</p>")
     reg_status = ""
+    commission = ""
+    # v1.6.0: kurvkommissionering - de tva RVA-installningarna, raknade ur
+    # bandminnet. Malet: nar kurvan ar ratt ska regulatorn bara gasa/bromsa.
+    cc = commission_curve(a.get("bands"), a.get("band_size", 5),
+                          a.get("rva_s1", 13.0), a.get("rva_shift_k", 0.0),
+                          a.get("rva_shift_max_k", 4.5),
+                          a.get("rva_s1_min", 2.5), a.get("rva_s1_max", 40.0))
+    if cc:
+        cc_rows = "".join(
+            f"<tr><td>{r['ute_c']:+.0f} \u00b0C</td><td>{r['now_c']:.1f} \u00b0C</td>"
+            f"<td>{r['new_c']:.1f} \u00b0C</td><td>{r['delta_k']:+.1f} K</td></tr>"
+            for r in cc["tvw_table"])
+        commission = ("<h2>Kurvkommissionering (RVA:ns egna inställningar)</h2>"
+                "<p class=\"muted\">Bandminnet är regulatorns svar på hur mycket "
+                "den måste korrigera per köldfaktorband. Är kurvan rätt är svaret "
+                "noll — då behövs bara gas och broms. Verktyget räknar om "
+                "minnet till RVA:ns egna parametrar. <b>Det rör ingenting</b>; "
+                "du ställer själv in värdena på enheten.</p>"
+                f"<table><tr><th>Rad</th><th>Nu</th><th>Föreslaget</th>"
+                f"<th>Ändring</th></tr>"
+                f"<tr><td>60 — lutning S1 (3.15)</td><td>{cc['s1_current']}</td>"
+                f"<td>{cc['s1_recommended']}</td><td>{cc['s1_change']:+.2f}</td></tr>"
+                f"<tr><td>64 — parallellförskjutning (4.14)</td>"
+                f"<td>{cc['shift_current_k']:+.1f} K</td>"
+                f"<td>{cc['shift_recommended_k']:+.1f} K</td>"
+                f"<td>{cc['shift_change_k']:+.1f} K</td></tr></table>"
+                f"<p class=\"muted\">{cc['hint']}.</p>"
+                + (f"<table><tr><th>Utetemp</th><th>Framledning nu</th>"
+                   f"<th>Efter</th><th>Ändring</th></tr>{cc_rows}</table>"
+                   if cc_rows else "")
+                + f"<p class=\"muted\">Inlärda band: {cc['n']} st, "
+                f"medelkorrigering {cc['corr_mean']:+.2f} °C, spridning "
+                f"{cc['corr_spread']:.2f} °C. Efter kommissioneringen återstår "
+                f"<b>±{cc['left_for_regulator_k']:.1f} °C</b> för regulatorn "
+                "att gasa och bromsa med"
+                + (" — lutningen är nu i praktiken rätt."
+                   if cc["mode"] == "shift"
+                   else " — båda raderna behöver justeras.")
+                + "</p>")
     if _state.get("last_reg"):
         lg = _state["last_reg"]
         reg_status = (f'<div class="card"><span>Senaste reglering</span>'
@@ -2130,7 +2178,9 @@ def dashboard():
                          if lg.get("pw") is not None else '')
                       + (', tappstopp: regleringen pausad'
                          if lg.get("pw_tap") else '')
-                      + '.</span></div>')
+                      + '.</span></div>') + commission
+    else:
+        reg_status = commission
 
     auto_on = (a.get("enabled") == "on")
     # chip-text: shadow-läget styr inget fysiskt - det SKALL synas

@@ -184,6 +184,137 @@ def _band_value(bands, key):
         return 0.0
 
 
+def commission_curve(bands, band_size=5, s1=13.0, shift_k=0.0,
+                     max_shift_k=4.5, s1_min=2.5, s1_max=40.0,
+                     min_bands=3, room_c=21.5):
+    """Raknar fram RVA:ns tva kurvinstallningar ur bandminnet (v1.6.0).
+
+    IDEN. Bandminnet ar regulatorns svar pa "hur mycket maste jag korrigera i
+    det har bandet for att rummet ska ligga ratt?". Ar kurvan ratt ar svaret
+    noll i alla band - da behover regulatorn bara gasa och bromsa lite. Ar
+    svaret inte noll ska det inte bo i regulatorn, det ska bo i RVA:ns egna
+    parametrar:
+
+      rad 64  parallellforskjutning, -4,5..+4,5 K   (manualen 4.14)
+      rad 60  lutning S1, 2,5..40,0                (manualen 3.15)
+
+    Observera att vi BARA kan flytta kurvan parallellt via QAC31-emuleringen.
+    Lutningen sitter i rad 60 och maste stallas pa enheten.
+
+    MATEMATIKEN. Vi matar RVA:n en fejkad utetemperatur och korrigerar med
+    corr (K). Genom TAgem-blenden (rad 70 = 1 => 3/4 TAakt + 1/4 TAged):
+
+      TVw_var = 20 + S*(20 - TAgem) + 0,75*S*corr ,   S = S1/10
+
+    RVA:ns egna parametrar ger:
+
+      TVw_rva = 20 + P + S'*(20 - TAgem)
+
+    Om corr beror linjart pa kurvdrivaren, corr = a + b*(20 - TAgem), ar
+    dessa identiska med P = 0,75*S*a och S' = S*(1 + 0,75*b). En konstant del
+    blir parallellforskjutning, en temperaturberoende del blir lutning.
+
+    TVA SVAR, BEROENDE PA OM DET LUTAR. Lutar bandminnet inte systematiskt
+    (|dS1| < 0,5) ar rad 64 ensam ratt svar, och da ar P = 0,75*S*medel(corr)
+    - da ligger huset ratt i hela registret. Lutar det ar rad 60 och rad 64
+    ett PAR, och da ar den raka linjens intercept det som blir P. Eftersom
+    interceptet ar vardet vid TAgem = 20 C ar det latt att feltolka, sa
+    funktionen skickar alltid med tvw_table: vad andringen gor vid -20..+5 C.
+    Negativ delta = lagre framledning = mindre varme.
+
+    Ror INGET - ren analys.
+    """
+    try:
+        size = float(band_size)
+        s1 = float(s1)
+        shift_k = float(shift_k)
+    except (TypeError, ValueError):
+        return None
+    if size <= 0 or s1 <= 0:
+        return None
+    pts = []
+    for k, v in (bands or {}).items():
+        try:
+            pts.append((20.0 - (float(k) + size / 2.0), float(v)))
+        except (TypeError, ValueError):
+            continue
+    pts.sort()
+    n = len(pts)
+    out = {"n": n, "corr_mean": 0.0, "corr_spread": 0.0, "slope_b": 0.0,
+           "residual_k": 0.0, "mode": "none", "ready": False,
+           "s1_current": round(s1, 2), "s1_recommended": round(s1, 2),
+           "s1_change": 0.0, "shift_current_k": round(shift_k, 2),
+           "shift_recommended_k": round(shift_k, 2), "shift_change_k": 0.0,
+           "left_for_regulator_k": 0.0, "clamped_shift": False,
+           "clamped_s1": False, "tvw_table": [],
+           "hint": "inget inlärt bandminne än - låt regulatorn lära i några dygn"}
+    if n == 0:
+        return out
+    ys = [y for _, y in pts]
+    my = sum(ys) / n
+    out["corr_mean"] = round(my, 2)
+    out["corr_spread"] = round(max(ys) - min(ys), 2)
+    if n < 2:
+        out["hint"] = ("bara ett band - kan inte skilja parallellförskjutning "
+                       "från lutning")
+        return out
+
+    xs = [x for x, _ in pts]
+    mx = sum(xs) / n
+    den = sum((x - mx) ** 2 for x in xs)
+    b = (sum((x - mx) * (y - my) for x, y in pts) / den) if den > 1e-9 else 0.0
+    a = my - b * mx
+    out["slope_b"] = round(b, 4)
+    out["residual_k"] = round(sum(abs(y - (a + b * x)) for x, y in pts) / n, 2)
+    out["ready"] = n >= max(2, int(min_bands))
+
+    S = s1 / 10.0
+    s1_pair = s1 * (1.0 + 0.75 * b)
+    tilt = abs(s1_pair - s1)
+    if tilt < 0.5:
+        # lutningen ar ratt: en ren parallellforskjutning, tagen dar huset
+        # faktiskt ligger (medel over banden), inte i ett intercept
+        out["mode"] = "shift"
+        shift_new = shift_k + 0.75 * S * my
+        s1_new = s1
+        out["left_for_regulator_k"] = round(out["corr_spread"] / 2.0, 2)
+        out["hint"] = ("lutningen är i praktiken rätt - bara rad 64 behöver "
+                       "ändras")
+    else:
+        out["mode"] = "pair"
+        shift_new = shift_k + 0.75 * S * a
+        s1_new = s1_pair
+        out["left_for_regulator_k"] = out["residual_k"]
+        out["hint"] = ("bandminnet lutar systematiskt - rad 60 och rad 64 "
+                       "justeras som ett par")
+    if not out["ready"]:
+        out["hint"] = (f"bara {n} band - låt regulatorn lära fler innan du rör "
+                       "S1; parallellförskjutningen går att lita på redan nu")
+    if shift_new > max_shift_k:
+        shift_new, out["clamped_shift"] = max_shift_k, True
+    elif shift_new < -max_shift_k:
+        shift_new, out["clamped_shift"] = -max_shift_k, True
+    if s1_new > s1_max:
+        s1_new, out["clamped_s1"] = s1_max, True
+    elif s1_new < s1_min:
+        s1_new, out["clamped_s1"] = s1_min, True
+    out["shift_recommended_k"] = round(shift_new, 2)
+    out["shift_change_k"] = round(shift_new - shift_k, 2)
+    out["s1_recommended"] = round(s1_new, 2)
+    out["s1_change"] = round(s1_new - s1, 2)
+
+    S_new = s1_new / 10.0
+    room = float(room_c)
+    for t in (-20.0, -15.0, -10.0, -5.0, 0.0, 5.0):
+        d = 20.0 - (0.75 * t + 0.25 * room)     # approximativt: inject ~ ute
+        now_t = 20.0 + shift_k + S * d
+        new_t = 20.0 + shift_new + S_new * d
+        out["tvw_table"].append({"ute_c": t, "now_c": round(now_t, 1),
+                                 "new_c": round(new_t, 1),
+                                 "delta_k": round(new_t - now_t, 1)})
+    return out
+
+
 def _bias_at(bands, kold, size):
     """Linjart interpolerad bandkorrigering (v1.5.0).
 
