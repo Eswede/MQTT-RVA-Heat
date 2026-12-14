@@ -433,7 +433,10 @@ def control_loop():
                 mqtt_bus.client.publish(T("next_target/json"),
                                json.dumps(ntp), retain=True, qos=1)
             else:
-                mqtt_bus.client.publish(T("next_target/json"), "",
+                # v1.7.10: tom sträng är ogiltig JSON och spammar HA-loggen
+                # ("Erroneous JSON" + value_json undefined varje minut) -
+                # publicera ett tomt objekt istället.
+                mqtt_bus.client.publish(T("next_target/json"), "{}",
                                retain=True, qos=1)
 
             batch = {}   # v0.24: cykelns mätvärden, EN commit i slutet
