@@ -725,13 +725,17 @@ def test_dashboard_escapes_mqtt_data():
                                      "fields": {"k<script>ey": 1.0, "temp1": 2.0}}
         app._state["last_reg"] = {"err": 0.5, "corr": 0.7, "band": -5,
                                  "pw": 17.0, "pw_tap": True}
-        resp = app.dashboard()
+        # MQTT-ingångarna bor nu på Topics-sidan, inte på förstasidan
+        dash = app.dashboard().content
+        assert "MQTT-ingångar" not in dash
+        resp = app.topics()
         content = resp.content
+        assert "MQTT-ingångar" in content       # tabellen finns kvar, på Topics
         assert "<script>" not in content       # inget oescapat externt någonsin
         assert "ev&lt;script&gt;il/state" in content
         assert "miss&lt;script&gt;ing" in content   # diag: nyckeln escapad
         assert "k&lt;script&gt;ey" in content       # diag: fältnamn escapade
-        assert "tappstopp" in content          # gate-synlig i UI:t
+        assert "tappstopp" in app.dashboard().content  # gate-synlig i UI:t
     finally:
         app.CONFIG["topics"], app._state["samples"] = saved
         with app._lock:
@@ -1970,11 +1974,11 @@ def test_setup_roles_is_a_form_not_a_scrolling_table_v124():
     """v1.2.4: rollkopplingarna stod i en tabell med white-space:nowrap, sa
     topic-faltet hamnade utanfor skarmkanten och man maste dra sidledes for
     att na det. Nu staplas raderna och faltbredden ar 100 procent."""
-    html = app.setup_get()
+    html = app.topics()
     html = getattr(html, "content", None) or html.body
     if isinstance(html, bytes):
         html = html.decode()
-    assert 'table class="roles"' in html
+    assert 'table class="roles"' in html   # rollkopplingarna bor på Topics nu
     # "sedda topics" renderas bara nar det finns rader - jamfor mallen
     assert 'table class="wrap"' in app.SETUP_T
     import re
