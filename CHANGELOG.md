@@ -710,3 +710,25 @@ och som tar bort de sätt den kunde ljuga på.
   build-filen för lokal utveckling.
 - 1 nytt test som läser de två filerna: huvudfilen får inte innehålla `build:`,
   byggfilen måste göra det. Regeln är för enkel att bryta av misstag.
+
+
+## v1.7.5 (2026-12-14)
+- **DOCKERFILE:N BYGGDES BARA VID TAGG-PUSH.** `docker-image.yml` triggar på
+  `push: tags: ["v*"]` och ingenting annat — så en trasig Dockerfile (fel
+  `COPY`, glömd `requirements.txt`-rad, `ARG` som inte sätts) upptäcktes först
+  när releasen redan var taggad och imagen skulle publiceras. v1.7.4:s
+  `ARG MRH_VERSION`/`ENV` byggdes aldrig i CI före merge; den bevisades först
+  av tagg-bygget 10:01, i efterhand.
+  - Nytt jobb **`docker-build`** i `test.yml`, som körs på varje PR och varje
+    push (samma triggers som testerna): bygger imagen med
+    `push: false`, `platforms: linux/amd64` (ingen qemu) och
+    `cache-from/to: type=gha`.
+  - Jobbet **startar också imagen** och läser startloggen. Att bygga är inte
+    samma sak som att starta: steget fångar att processen kommer upp, att
+    `/data` går att skriva i, att webben lyssnar — och att versionen från
+    `build-arg` faktiskt når `app.py`, dvs att `:latest` inte är en svart låda.
+    Versionen sätts till `ci-<sha>` i CI, så den kan aldrig förväxlas med en
+    riktig release.
+  - `docker-build` syns nu bland PR-checkarna, vid sidan av `test` och
+    `firmware-compile` — tidigare fanns ingen dockerkontroll alls förrän vid
+    release.

@@ -41,3 +41,51 @@ jobs:
         run: python -m pip install platformio
       - name: Kompilera firmware (ingen upload)
         run: pio run -d firmware
+
+  # v1.7.5: DOCKERFILE:N BYGGDES TIDIGARE BARA VID TAGG-PUSH.
+  # `docker-image.yml` triggar pa `push: tags: ["v*"]` och ingenting annat, sa
+  # en trasig Dockerfile - fel COPY, glomd requirements.txt rad, ARG som inte
+  # satts - upptacktes forst nar en release redan var taggad och imagen skulle
+  # publiceras. Att bygga ar billigt; att upptacka det i efterhand ar det inte.
+  # Jobbet publicerar ingenting (push: false) och kor bara amd64 (ingen qemu).
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v3
+      - name: Bygg imagen (publiceras inte)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: mqtt-rva-heat:ci
+          build-args: |
+            MRH_VERSION=ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # Bygga ar inte samma sak som att starta. Det har steget fangar att
+      # imagen star upp, att /data gar att skriva i, och att versionen fran
+      # build-arg faktiskt nadde app.py - dvs att `:latest` inte ar en svart lada.
+      - name: Starta den och las startloggen
+        run: |
+          docker run -d --name mrh-ci -e MQTT_RVA_HEAT_DATA=/data mqtt-rva-heat:ci
+          for i in $(seq 1 40); do
+            docker logs mrh-ci > /tmp/mrh.log 2>&1 || true
+            if grep -q "startar: mqtt-rva-heat" /tmp/mrh.log; then
+              break
+            fi
+            sleep 1
+          done
+          docker rm -f mrh-ci >/dev/null 2>&1 || true
+          echo "--- forsta loggraderna ---"
+          head -3 /tmp/mrh.log || true
+          if ! grep -q "startar: mqtt-rva-heat ci-" /tmp/mrh.log; then
+            echo "::error::startloggen saknar versionen fran build-arg (MRH_VERSION)"
+            exit 1
+          fi
+          if ! grep -q "webb p.*port 8080" /tmp/mrh.log; then
+            echo "::error::webben startade inte"
+            exit 1
+          fi
