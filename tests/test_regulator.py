@@ -3033,3 +3033,27 @@ def test_the_shadow_chip_says_what_actually_learns_v173():
          app.CONFIG["injector"]) = saved[0], saved[1], saved[2]
         app.CONFIG["mqtt"]["host"] = old_host
         app._state["last_reg"] = old_last
+
+
+# ---------------------------------------------------------------------------
+# v1.7.4: `docker compose pull` maste fungera
+#
+# Compose hoppar over tjanster som har `build:` ("skipped: buildable"). Sa
+# lange build lag i docker-compose.yml fanns det alltsa ingenting att hamta -
+# en ny tagg kunde se deployad ut utan att vara det. Regeln ar enkel nog att
+# lasa ur filen: huvudfilen far INTE innehalla build, och byggfilen maste gora det.
+# ---------------------------------------------------------------------------
+
+def test_the_compose_file_can_be_pulled_v174():
+    import re as _re
+    root = HERE.parent
+    main = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    build = (root / "docker-compose.build.yml").read_text(encoding="utf-8")
+    # huvudfilen: en image fran registret, ingen lokal build
+    assert _re.search(r"^\s+image:\s*ghcr\.io/eswede/mqtt-rva-heat:",
+                      main, _re.M)
+    assert not _re.search(r"^\s+build:", main, _re.M), \
+        "build: i docker-compose.yml gor att `docker compose pull` hoppar over tjänsten"
+    # byggfilen: motsatsen, och den ar fristaende (egen image + eget build)
+    assert _re.search(r"^\s+build:\s*\.", build, _re.M)
+    assert "--build" not in main          # fel instruktion i huvudfilen

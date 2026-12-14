@@ -681,3 +681,32 @@ och som tar bort de sätt den kunde ljuga på.
   - `shadow` + `learn_in_shadow: "on"` → "Inlärning PÅ (shadow: allt lär)"
   - `active` → "Reglering PÅ (active)", `enabled: "off"` → "Inlärning AV"
 - 1 nytt test: att etiketten följer `learn_in_shadow` i alla fyra lägena.
+
+
+## v1.7.4 (2026-12-14)
+- **`docker compose pull` FUNGERAR NU.** Compose hoppar över tjänster som har
+  `build:` (`skipped: buildable`). Så länge `build: .` låg i
+  `docker-compose.yml` fanns det alltså **ingenting att hämta** — en ny tagg
+  kunde se deployad ut utan att vara det, och det var precis vad som hände
+  14/12 (imagen `:v1.7.3` innehöll v1.7.2:s kod).
+  - `docker-compose.yml` hämtar nu `ghcr.io/eswede/mqtt-rva-heat:latest` och
+    innehåller ingen `build:`.
+  - Lokal build flyttad till **`docker-compose.build.yml`** (fristående,
+    `image: mqtt-rva-heat:dev` + `build: .`, samma container-namn och
+    data-katalog — de två är utbytbara).
+- **IMAGEN FICK BARA EN TAGG.** `docker/metadata-action` med standardinställning
+  gav exakt `v1.7.3` och ingenting annat — ingen `latest`, ingen `1.7`.
+  Workflowen anger nu `type=semver,pattern={{version}}`,
+  `{{major}}.{{minor}}`, `type=ref,event=tag` och `type=sha`, så en tagg ger
+  `1.7.4`, `1.7`, `v1.7.4`, `sha-…` och (`latest=auto`) **`latest`**. Utan
+  `latest` kan ingen compose-fil peka på "senaste".
+- **VERSIONEN SYNS I LOGGEN.** `Dockerfile` tar `ARG MRH_VERSION` (CI skickar
+  taggnamnet) och `app.py` skriver den i första raden:
+  `startar: mqtt-rva-heat v1.7.4 - webb på port 8080, …`. Kör man ur källkoden
+  står det `dev`. Annars är `:latest` en svart låda: taggen flyttar sig och
+  ingenstans står det vad man faktiskt fick.
+- README: "Kom igång" visar `docker compose up -d` mot registret,
+  `docker compose pull && docker compose up -d` för uppdatering, och
+  build-filen för lokal utveckling.
+- 1 nytt test som läser de två filerna: huvudfilen får inte innehålla `build:`,
+  byggfilen måste göra det. Regeln är för enkel att bryta av misstag.
