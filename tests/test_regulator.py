@@ -652,8 +652,21 @@ def test_persistent_cold_band_converges_and_clips():
         if inject_prev is not None:
             assert inj <= inject_prev + 1e-9       # inject faller monotont
         inject_prev = inj
-    assert reg["corr"] == 3.0               # klippt vid max_correction_c
-    assert a["bands"]["-5"] == 3.0
+    # v1.4.1: taket ar 10 K, inte 3 - auktoriteten skulle racka till en brasa
+    assert reg["corr"] > 3.0                # gick forbi det gamla taket
+    assert a["bands"]["-5"] > 3.0
+    assert reg["corr"] <= 10.0
+
+    # och klippningen finns kvar: satt taket lagt sa stoppar den
+    b = _auto(setpoint_c=21.5, learn_interval_s=60, max_correction_c=2.0)
+    last_learn = 0.0
+    for cycle in range(80):
+        now = NOW + cycle * 60
+        regb, _ = app.auto_regulate(b, (now, 20.0), [(now - 1500, 20.0)],
+                                    -5.0, None, None, now, last_learn)
+        last_learn = regb["learn_ts"]
+    assert regb["corr"] == 2.0              # klippt vid max_correction_c
+    assert b["bands"]["-5"] == 2.0
 
 
 # ---------------------------------------------------------------------------
@@ -2349,3 +2362,74 @@ def test_kamin_uses_the_solar_forecast_as_a_label_v140():
     nn, _ = _run(b, [(40, 24.1)], solar=0.0)
     opened2 = [r for r in nn if r["kamin_changed"] and r["kamin_active"]][0]
     assert float(opened2["solar_wm2"]) < 15.0         # => "kamin/ugn?"
+
+
+# ---------------------------------------------------------------------------
+# v1.4.1: auktoriteten (±10 K fejkad ute), inte bara gainen
+#
+# Genom kurvan: 10 K inject * 0,75 (¾-blenden, rad 70=1) * 1,30 (S1=13)
+# = ±9,75 K framledning. Gamla 3,0 gav ±2,9 K. Under brasan 12/12 flyttade
+# Ngenic TVw 38 -> 19 C (primärflödet 180 -> 14 l/h), dvs 19 K.
+# ---------------------------------------------------------------------------
+
+def _framledning_sving(inject_sving, tagem_andel=0.75, s1=13):
+    """Hur många K framledning en K inject rör sig, via TAgem-blenden."""
+    return inject_sving * tagem_andel * (s1 / 10.0)
+
+
+def test_authority_is_ten_degrees_v141():
+    assert app.DEFAULT_CONFIG["auto"]["max_correction_c"] == 10.0
+    # och det är ~9,75 K framledning, inte 2,9
+    assert round(_framledning_sving(10.0), 2) == 9.75
+    assert round(_framledning_sving(3.0), 2) == 2.93
+    # apply_regulation: negativ corr (för varmt) => inject UPP => mindre värme
+    reg = {"corr": -10.0}
+    inj, inf = app.apply_regulation(2.0, reg, 2.0, _p())
+    assert inj == 12.0 and inf == 10.0
+
+
+def test_total_authority_is_reached_by_bias_not_by_k_p_v141():
+    """Taket är inte styrkan: med k_p 0,5 ger 2 K fel bara 1 K. Det är bias
+    (den långsamma inlärningen) som tar korrigeringen till taket."""
+    a = _auto(setpoint_c=22.5)
+    now = 1_000_000.0
+    reg, _ = app.auto_regulate(a, (now, 24.5), [(now - 1500, 24.5)],
+                               -5.0, 3.0, None, now, 0.0)
+    assert reg["err"] == -2.0
+    assert reg["corr"] == -1.0          # bara k_p, bias är 0
+
+
+def test_power_loop_keeps_its_own_ceiling_v141():
+    """Innerslingan är snabb (minuter). Höjt totaltak får inte ge den 10 K."""
+    a = _auto(setpoint_c=20.5)      # err +0.5 => riktningsspärren släpper
+    assert a["max_power_correction_c"] == 3.0
+    a["p_bal"]["-5"] = 40.0                 # enormt effektgap
+    now = 1_000_000.0
+    reg, _ = app.auto_regulate(a, (now, 20.0), [(now - 1500, 20.0)],
+                               -5.0, 0.0, None, now, 0.0)
+    assert reg["corr_p"] == 3.0             # klippt av max_power_correction_c
+    # och om man höjer den så följer den med
+    b = _auto(setpoint_c=20.5, max_power_correction_c=8.0)
+    b["p_bal"]["-5"] = 40.0
+    reg2, _ = app.auto_regulate(b, (now, 20.0), [(now - 1500, 20.0)],
+                                -5.0, 0.0, None, now, 0.0)
+    assert reg2["corr_p"] == 8.0
+
+
+def test_max_correction_migrates_from_the_old_default_v141():
+    """Står det exakt 3,0 i en befintlig config.json är det gamla defaulten,
+    inte ett handjusterat värde -> höj den. Ett annat värde lämnas i fred."""
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+    for old, want in ((3.0, 10.0), (5.0, 5.0), (0.5, 0.5)):
+        d = _P(_tf.mkdtemp(prefix="mrh-mx-"))
+        cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+        cfg["auto"]["max_correction_c"] = old
+        (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+        old_path = app.CONFIG_PATH
+        app.CONFIG_PATH = d / "config.json"
+        try:
+            assert app.load_config()["auto"]["max_correction_c"] == want, old
+        finally:
+            app.CONFIG_PATH = old_path

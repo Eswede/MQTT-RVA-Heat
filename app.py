@@ -227,7 +227,21 @@ DEFAULT_CONFIG = {
         "p_bal": {"25": 1.2, "20": 1.2, "15": 1.1, "10": 1.3, "5": 1.6,
                   "0": 2.2, "-5": 3.3, "-10": 4.6, "-15": 5.5, "-20": 5.9,
                   "-25": 7.0},   # band -> balanserad effekt (kW)
-        "max_correction_c": 3.0,
+        # v1.4.1: TAKET ÄR AUKTORITETEN, INTE GAINEN. `corr` är hur många grader
+        # vi fejkar om utetemperaturen (influence = inject - ute). Genom
+        # kurvan blir det: 10 K inject * 0,75 (¾-blenden, rad 70=1) * 1,30
+        # (S1=13) = +/-9,75 K framledning. Det är den hävstång vi har mot RVA:n.
+        # Med 3,0 K (gamla värdet) var hela auktoriteten +/-2,9 K framledning -
+        # medan Ngenic flyttade 19 K under en brasa 12/12 (TVw 38 -> 19 C,
+        # primärflödet 180 -> 14 l/h). 3 K kunde inte stänga en radiator.
+        # OBS: taket är inte detsamma som styrkan. Med k_p 0,5 ger ett fel på
+        # 2 K bara 1 K korrigering; det är bias (den långsamma inlärningen)
+        # som får korrigeringen att nå taket. Se docs/How-it-works.md.
+        "max_correction_c": 10.0,
+        # Inner effektslinga (minuter, inte timmar) ska INTE ha 10 K. Den får
+        # behålla sin gamla auktoritet, som tidigare råkade ärva
+        # max_correction_c.
+        "max_power_correction_c": 3.0,
         "sample_max_age_s": 1800,
         "bands": {},             # minnet: band -> inlärd korrigering (POSITIVT = mer värmebehov)
     },
@@ -275,6 +289,21 @@ def load_config() -> dict:
         old_kw = cfg["auto"].get("power_backup_kw")
         if old_kw is not None:
             cfg["auto"]["power_tap_kw"] = old_kw
+    # v1.4.1: den gamla defaulten 3,0 K var rena rama vantan. Genom kurvan
+    # blev det +/-2,9 K framledning - Ngenic flyttade 19 K under brasan 12/12.
+    # Star det exakt 3,0 i en befintlig config.json ar det den gamla defaulten
+    # (inte ett handjusterat varde), sa da hojer vi den och sager till. Har
+    # nagon satt nagot annat lamnar vi det i fred.
+    if isinstance(cfg.get("auto"), dict):
+        old_mx = cfg["auto"].get("max_correction_c")
+        if old_mx is not None:
+            try:
+                if abs(float(old_mx) - 3.0) < 1e-9:
+                    cfg["auto"]["max_correction_c"] = 10.0
+                    log("max_correction_c 3,0 -> 10,0 K (gammal default = "
+                        "+/-2,9 K framledning; nu +/-9,75 K)")
+            except (TypeError, ValueError):
+                pass
     merge(cfg, DEFAULT_CONFIG)
     # v1.2.1: gallra rollkopplingar som inte längre finns i ROLES.
     if prune_stale_roles(cfg):

@@ -67,6 +67,34 @@ own, so after 12 h the episode releases and the bias is learned down as
 normal. A stove returns. It is the time constant, not the slope, that
 separates them.
 
+### How much can we actually move the supply temperature?
+
+`corr` is the number of degrees we fake the outdoor temperature by
+(`influence = inject - ute`). The RVA turns that into supply temperature
+through the curve and the TAgem blend:
+
+```
+dTVw = -corr x 0.75 (row 70 = 1, so 3/4 TAakt + 1/4 TAged) x 1.30 (S1 = 13)
+```
+
+So `auto.max_correction_c = 10.0` is **+/-9.75 K of supply temperature**, and
+the old 3.0 was +/-2.9 K. Measured on 12 Dec, Ngenic moved TVw from 38 to
+19 C (primary flow 180 -> 14 l/h) while the stove burned - 19 K. Three
+degrees of authority could not close a radiator.
+
+Two things follow, and they are easy to confuse:
+
+* **`max_correction_c` is the ceiling, not the strength.** With `k_p = 0.5` a
+  2 K room error asks for only 1 K. Raising the ceiling does nothing on its
+  own.
+* **It is `bias` that reaches the ceiling**, one `auto.learn_rate` step per
+  `auto.learn_interval_s` - which is exactly why the fireplace episode above
+  had to be fixed first. Without it, a stove winds the band memory to the
+  clip and the raised ceiling just makes the wound deeper.
+
+`auto.max_power_correction_c` (3.0 K) is separate on purpose: the inner power
+loop works in minutes, not hours, and must not inherit the new 10 K.
+
 The solar forecast cannot *detect* the stove. It is global horizontal
 irradiance — 25–50 W/m² in a Borlänge December — which is below the
 ±1.5 kW noise of the energy balance, and 12–13 Dec shows a 6 h +1 K

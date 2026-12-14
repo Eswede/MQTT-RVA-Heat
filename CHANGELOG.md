@@ -426,3 +426,30 @@ v0.25 (efter kodgranskning, punkt 1):
   släpp efter lugn, att ett vanligt börvärdesteg inte öppnar episoden, taket,
   överlevnad över omstart, sol-etiketten, samt att rollen och HA-exemplet är
   borta.
+
+## v1.4.1 (2026-12-14)
+- **AUKTORITETEN HÖJD: `max_correction_c` 3,0 → 10,0 K.** `corr` är hur många
+  grader vi fejkar om utetemperaturen (`influence = inject − ute`). Genom
+  kurvan blir det:
+  `10 K · 0,75 (¾-blenden, rad 70 = 1) · 1,30 (S1 = 13) = ±9,75 K framledning`.
+  Med 3,0 var hela auktoriteten **±2,9 K framledning** — medan Ngenic flyttade
+  **19 K** under brasan 12/12 (TVw 38 → 19 °C, primärflödet 180 → 14 l/h). 3 K
+  kunde inte stänga en radiator; huset hade fortsatt värmas under hela brasan.
+- **Taket är inte styrkan.** Med `k_p` 0,5 ger ett fel på 2 K bara 1 K
+  korrigering. Det är `bias` (den långsamma inlärningen, 0,05·fel per 15 min)
+  som tar korrigeringen till taket. Höjningen ger alltså rum åt inlärningen,
+  inte åt P-ledet — och det är därför kamin-episoden i v1.4.0 måste vara på
+  plats först: utan den vindar bias upp/ner av en brasa.
+- **`max_power_correction_c` (3,0 K) är ny och egen.** Den inre effektslingan
+  arbetar i minuter, inte timmar, och fick tidigare sin klamning av
+  `max_correction_c` av bara farten. Den behåller 3,0 K: ett brusigt
+  effektvärde ska inte kunna kasta hela framledningen.
+- **Migrering:** står det exakt 3,0 i en befintlig `config.json` är det den
+  gamla defaulten (inte ett handjusterat värde), så `load_config` höjer den
+  till 10,0 och loggar det. Alla andra värden lämnas i fred.
+- 4 nya tester: auktoriteten räknad hela vägen till framledning (9,75 K),
+  att taket nås via bias och inte via `k_p`, att innerslingan behåller sin
+  egen klamning, och migreringen (3,0 → 10,0; 5,0 och 0,5 orörda).
+- `test_persistent_cold_band_converges_and_clips` uppdaterad: den kunde
+  tidigare bara se det gamla 3,0-taket. Nu verifieras både att bias tar sig
+  förbi 3,0 **och** att klamningen fungerar när taket sätts lågt.

@@ -587,7 +587,11 @@ def auto_regulate(a, indoor, ar_hist, kold, pw, flow_lh, now, last_learn,
             if abs(new - old) >= 0.05:   # bara märkbar ändring triggar sparning
                 dirty = True
         elif key in a["p_bal"]:
-            corr_p = max(-mx, min(mx,
+            # v1.4.1: egen klamning. Innerslingan ar snabb (minuter) och far
+            # inte 10 K bara for att totala auktoriteten hojdes - da skulle
+            # ett brusigt effektvarde kasta hela framledningen.
+            mxp = float(a.get("max_power_correction_c", 3.0))
+            corr_p = max(-mxp, min(mxp,
                 float(a["power_gain"]) * (float(a["p_bal"][key]) - pw)))
             # v0.19 riktningssäkring: innerslingan fär inte motarbeta
             # rumsfelet (26/11: corr_p -0,85 upphävde bias+P ca +0,72 medan
