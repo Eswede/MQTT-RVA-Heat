@@ -294,19 +294,21 @@ def load_config() -> dict:
     # Star det exakt 3,0 i en befintlig config.json ar det den gamla defaulten
     # (inte ett handjusterat varde), sa da hojer vi den och sager till. Har
     # nagon satt nagot annat lamnar vi det i fred.
+    migrated = False
     if isinstance(cfg.get("auto"), dict):
         old_mx = cfg["auto"].get("max_correction_c")
         if old_mx is not None:
             try:
                 if abs(float(old_mx) - 3.0) < 1e-9:
                     cfg["auto"]["max_correction_c"] = 10.0
-                    log("max_correction_c 3,0 -> 10,0 K (gammal default = "
-                        "+/-2,9 K framledning; nu +/-9,75 K)")
+                    migrated = True
+                    log("max_correction_c 3,0 -> 10,0 K (gammal default var "
+                        "+/-2,9 K framledning, nu +/-9,75 K)")
             except (TypeError, ValueError):
                 pass
     merge(cfg, DEFAULT_CONFIG)
     # v1.2.1: gallra rollkopplingar som inte längre finns i ROLES.
-    if prune_stale_roles(cfg):
+    if prune_stale_roles(cfg) or migrated:
         try:
             save_config(cfg)
         except OSError as exc:
