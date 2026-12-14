@@ -667,3 +667,17 @@ och som tar bort de sätt den kunde ljuga på.
   plant och lutande friskt minne passerar, att `consistent` alltid finns med
   (även utan minne, så vyn inte kan krascha på `KeyError`), samt att vyn
   döljer förslaget.
+
+
+## v1.7.3 (2026-12-14)
+- **CHIPEN "Inlärning PÅ (shadow)" LOVADE MER ÄN DEN HÖLL.** Etiketten på Hem
+  tittade bara på `auto.enabled` och `injector.mode`. Med `learn_in_shadow`
+  `"off"` (default) lär **bias ingenting** (`bias_hold = shadow_freeze`),
+  `k_upp` ingenting (kräver `mode == "active"`), och bara **balanseffekten**
+  lär vidare. Chippen sa alltså "PÅ" om en inlärning som var fryst — och
+  eftersom `bands` dessutom är nollställt ser man inget lärande någonstans,
+  vilket är förvirrande på exakt det sätt etiketten ska förhindra.
+  - `shadow` + `learn_in_shadow: "off"` → **"Shadow: bara balanseffekten lär"**
+  - `shadow` + `learn_in_shadow: "on"` → "Inlärning PÅ (shadow: allt lär)"
+  - `active` → "Reglering PÅ (active)", `enabled: "off"` → "Inlärning AV"
+- 1 nytt test: att etiketten följer `learn_in_shadow` i alla fyra lägena.

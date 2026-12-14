@@ -2984,3 +2984,52 @@ def test_dashboard_hides_the_advice_for_an_inconsistent_memory_v172():
         app.CONFIG["auto"]["bands"] = saved_bands
         app._state["last_reg"] = saved_last
         app.CONFIG["mqtt"]["host"] = ""
+
+
+# ---------------------------------------------------------------------------
+# v1.7.3: chipen "Inlärning PÅ (shadow)" lovade mer än den höll
+#
+# Med learn_in_shadow "off" lär bias ingenting (bias_hold = shadow_freeze),
+# k_upp ingenting (kräver active), och bara balanseffekten lär vidare. Etiketten
+# tittade bara på auto.enabled och injector.mode, så den sa "PÅ" om en
+# inlärning som var fryst.
+# ---------------------------------------------------------------------------
+
+def test_the_shadow_chip_says_what_actually_learns_v173():
+    saved = (app.CONFIG["auto"].get("enabled"),
+             app.CONFIG["auto"].get("learn_in_shadow"),
+             dict(app.CONFIG["injector"]))
+    old_host = app.CONFIG["mqtt"]["host"]
+    old_last = app._state.get("last_reg")
+    try:
+        app.CONFIG["mqtt"]["host"] = "broker.test"
+        app._state["last_reg"] = None
+        app.CONFIG["auto"]["enabled"] = "on"
+        app.CONFIG["injector"]["mode"] = "shadow"
+
+        # (a) standardfallet: bara balanseffekten lär - och det ska stå
+        app.CONFIG["auto"]["learn_in_shadow"] = "off"
+        c = app.dashboard().content
+        assert "bara balanseffekten lär" in c
+        assert "Inlärning PÅ (shadow)" not in c
+
+        # (b) med learn_in_shadow "on" lär bias också - då får den säga PÅ
+        app.CONFIG["auto"]["learn_in_shadow"] = "on"
+        c = app.dashboard().content
+        assert "allt lär" in c
+
+        # (c) active: reglerar
+        app.CONFIG["injector"]["mode"] = "active"
+        c = app.dashboard().content
+        assert "Reglering PÅ (active)" in c
+
+        # (d) avstängd regulator är alltid AV, oavsett läge
+        app.CONFIG["auto"]["enabled"] = "off"
+        c = app.dashboard().content
+        assert "Inlärning AV" in c
+    finally:
+        (app.CONFIG["auto"]["enabled"],
+         app.CONFIG["auto"]["learn_in_shadow"],
+         app.CONFIG["injector"]) = saved[0], saved[1], saved[2]
+        app.CONFIG["mqtt"]["host"] = old_host
+        app._state["last_reg"] = old_last
