@@ -331,3 +331,404 @@ v0.25 (efter kodgranskning, punkt 1):
   nu bade sidobakgrund i CSS och hero-bild pa Hem - pa alla andra sidor bara
   CSS).
 - `regulator.py` orord.
+
+## v1.2.9 (2026-12-12)
+- TAPPSTOPP-RADEN LJUGER INTE LANGRE. Den skrev ut effekt, primarflode och
+  tappvatten som tre likvardiga kriterier, fast bara ett av dem utloste
+  pausen. Nu visas bada sidorna med sin EGEN alder:
+  `tappstopp: primarsida 3.4 kW / 100 l/h (16 s) - tappvatten 0.90 m3/h (95 s)`
+  Aldern ar hela poangen: tappmataren (wmbus) sander var ~100 s medan
+  Multical 402 sander var 16:e, sa vardena ar aldrig samtidiga. Ett
+  tappvarde som ar 95 s gammalt ar inte en matning av samma sekund som
+  effekten - och 3,4 kW kan bara varma ~59 l/h, inte 903.
+- EN RAD PER TAPPSTOPP, inte en per cykel. Meddelandet inneholl tidigare
+  live-siffror, och `log_change` dedupar pa hela strangen - sa dedupen slog
+  aldrig till. ~51 handelser blev 116 rader i en 26-timmarslogg. Nu loggas
+  overgangen med `_log_states["tap_prev"]`, medan natfel-/vadrings-/
+  kaminraderna behaller sin dedupe.
+- FORSTA-VARDET-RADEN formateras med `{:g}`, sa `37.050000000000004` blir
+  `37.05`. Samma tal, men bara det ena gar att lasa.
+- Ny ren funktion `tap_gate_msg()` (testbar utan MQTT/tradar) och test
+  `test_tap_gate_message_shows_both_sides_with_ages_v129`.
+- `regulator.py` orord: inga trosklar, ingen logik, inget larande andrat.
+  Fragan om att vanda prioriteten till primarsignaturen (16 s i stallet for
+  100 s) ligger kvar som separat beslut.
+## v1.3.0 (2026-12-12)
+- DHW-GRINDEN VÄND: fjv-effekten är primär indikator, tappmätaren är stöd.
+  Mätt på 6,1 dygn HA-historia (7–13/12, 7 991 minutvärden):
+  - Utan acc-tank är tappvattnet en momentan last i värmeväxlaren: 34
+    händelser, 20–58 kW vid 385–1072 l/h, 1,3 kWh styck, **7,6 % av
+    dygnsenergin** (44 av 579 kWh). Husets uppvärmning ligger på p50 4,1 kW och
+    p95 6,9 kW, så en spik över 12 kW kan bara vara tappvatten.
+  - Tappmätaren mäter **allt** vatten. 73 % av de minuter den visar flöde
+    ligger primäreffekten under 8 kW (median 4,2 kW), och flödet i de minuterna
+    (0,45 m3/h) är samma storlek som vid riktiga tapputtag (0,70). En
+    toalettspolning går inte att skilja från en dusch på siffran.
+  - Gammal regel gatede **74 min/dygn**, den nya **23 min/dygn** — och missar
+    0 av de 34 händelserna.
+- Korskorrelation effekt/tapp toppar vid **lag 0** (+0,55): det har aldrig
+  varit en tajmingfråga. Tappmätaren är i fas, men fel specifik. Uppmätt
+  kadens: `fjv_effekt` 62 s (IR-ögat), vattenmätaren 97 s.
+- Ny nyckel `auto.power_tap_kw` (12 kW). `power_backup_kw` läses bara som
+  bakåtkompatibel fallback i `load_config`, så en handjusterad gammal tröskel
+  följer med i stället för att tyst ersättas av default.
+- Fallback-ordning: effekt saknas → tappflödet ensamt; tappmätare saknas →
+  `power_skip_kw` (8 kW) som v0.19.
+- **Test som bytte svar:** `test_dhw_gate_tapflow_primary_v019` hette "gaterar
+  även när fjv-effekten är låg" och krävde `pw_tap is True` för 3,1 kW +
+  0,12 m3/h. Samma indata ger nu `False`, med motiveringen i testet: 3,1 kW
+  kan bara värma ~53 l/h.
+- Nya tester: `test_dhw_gate_primary_signature_v130` (tre verkliga fall ur
+  loggen: 3,4 kW/0,903 → nej, 20,8 kW/0,0 → ja, 31,6 kW/0,464 → ja) och
+  `test_power_tap_kw_migrates_from_backup_key_v130`.
+- `docs/How-it-works.md` beskriver den nya prioriteringen med mätserien.
+
+## v1.4.0 (2026-12-14)
+- KAMIN-/SOL-EPISOD PÅ NIVÅ, INTE LUTNING. Lutningsvakten
+  (`auto.learn_slope_max_c_h`) ser bara **flanken**. Mätt på Do6LmxBv 7–13/12
+  (Ngenic-innegivaren): brasan tändes ~15:45 den 12:e, rummet låg 24,1–24,75 °C
+  i **12,4 h** över dödbandet, och lutningen i platån var ~0. Vakten loggade
+  sex korta fönster (18:57, 21:35, 07:03, 10:52, 15:58, 18:35) och ingenting
+  emellan. Simulering mot samma serie (börvärde 22,5, `learn_rate` 0,05,
+  `learn_interval_s` 900, `max_correction_c` 3,0):
+  - som koden såg ut: **3 pausade av 62 lärticks → bias −3,00 °C (klippet)**
+  - med episoden: **46 pausade av 62 → bias −0,32 °C**
+  Det var alltså inte en störande loggrad: hela bandminnet för köldfaktorn
+  raderades av ett fel som inte var vårt.
+- Ny mekanism i `regulator.py` (`_kamin_episode`):
+  `kamin_lift_c` 0,6 · `kamin_confirm_s` 1800 · `kamin_release_s` 1800 ·
+  `kamin_max_s` 43200. Episoden öppnas när rummet legat över börvärde +
+  dödband + `kamin_lift_c` i 30 min, pausar bias **och** balanseffekt, och
+  släpps först när rummet legat i dödbandet i 30 min. Onsetsfasen pausar
+  också: 30 min utebliven inlärning är gratis, 30 min felaktig är det inte.
+- TAKET `kamin_max_s` är poängen: en riktig överhettning (vår bias är för hög)
+  går aldrig tillbaka in i dödbandet av sig själv, så efter 12 h släpps
+  episoden och bias lärs ned som vanligt. En brasa går tillbaka. Det är
+  tidskonstanten, inte lutningen, som skiljer dem. Ett utlöst tak öppnar inte
+  en ny episod förrän rummet varit i dödbandet igen.
+- **ROLLEN `kamin_on` ÄR BORTTAGEN.** Ingen MQTT-toggle: en manuell
+  `input_boolean` kan glömmas kvarlämnad (retained "1" i timmar) och pausar då
+  inlärningen i onödan. Gamla `config.json`-kopplingar städas automatiskt av
+  `prune_stale_roles()` (v1.2.1), och HA-exemplet i `examples/ha_extras.yaml`
+  lär inte längre ut någon knapp.
+- **SOLPROGNOSEN ANVÄNDS — men bara som etikett.** `auto.solar_wm2` skickas in
+  i `auto_regulate`. Prognosen är global horisontalstrålning, 25–50 W/m² i en
+  Borlänge-december, vilket ligger under energibalansens ±1,5 kW-brus. Mätt:
+  residualen `0,154·(rum − ute) − P` slår till sju timmar i sträck på 12-09
+  natt när huset låg **20,2 °C** — alltså felriktning. Den kan därför inte vara
+  detektorn. Över `kamin_solar_wm2` (15 W/m²) byter loggraden bara namn till
+  "sol eller kamin/ugn?" så man vet om det är värt att gå och titta på
+  braskaminen. Åtgärden är identisk: rumstemperaturen är inte orsakad av vår
+  `inject`, så bias ska inte lära.
+- Loggen går från sex rader per episod till två: en när den öppnas, en när den
+  släpps, med topp och varaktighet.
+- 8 nya tester: platå-öppning utan lutning, 8 h platå utan en enda lärticks,
+  släpp efter lugn, att ett vanligt börvärdesteg inte öppnar episoden, taket,
+  överlevnad över omstart, sol-etiketten, samt att rollen och HA-exemplet är
+  borta.
+
+## v1.4.1 (2026-12-14)
+- **AUKTORITETEN HÖJD: `max_correction_c` 3,0 → 10,0 K.** `corr` är hur många
+  grader vi fejkar om utetemperaturen (`influence = inject − ute`). Genom
+  kurvan blir det:
+  `10 K · 0,75 (¾-blenden, rad 70 = 1) · 1,30 (S1 = 13) = ±9,75 K framledning`.
+  Med 3,0 var hela auktoriteten **±2,9 K framledning** — medan Ngenic flyttade
+  **19 K** under brasan 12/12 (TVw 38 → 19 °C, primärflödet 180 → 14 l/h). 3 K
+  kunde inte stänga en radiator; huset hade fortsatt värmas under hela brasan.
+- **Taket är inte styrkan.** Med `k_p` 0,5 ger ett fel på 2 K bara 1 K
+  korrigering. Det är `bias` (den långsamma inlärningen, 0,05·fel per 15 min)
+  som tar korrigeringen till taket. Höjningen ger alltså rum åt inlärningen,
+  inte åt P-ledet — och det är därför kamin-episoden i v1.4.0 måste vara på
+  plats först: utan den vindar bias upp/ner av en brasa.
+- **`max_power_correction_c` (3,0 K) är ny och egen.** Den inre effektslingan
+  arbetar i minuter, inte timmar, och fick tidigare sin klamning av
+  `max_correction_c` av bara farten. Den behåller 3,0 K: ett brusigt
+  effektvärde ska inte kunna kasta hela framledningen.
+- **Migrering:** står det exakt 3,0 i en befintlig `config.json` är det den
+  gamla defaulten (inte ett handjusterat värde), så `load_config` höjer den
+  till 10,0 och loggar det. Alla andra värden lämnas i fred.
+- 4 nya tester: auktoriteten räknad hela vägen till framledning (9,75 K),
+  att taket nås via bias och inte via `k_p`, att innerslingan behåller sin
+  egen klamning, och migreringen (3,0 → 10,0; 5,0 och 0,5 orörda).
+- `test_persistent_cold_band_converges_and_clips` uppdaterad: den kunde
+  tidigare bara se det gamla 3,0-taket. Nu verifieras både att bias tar sig
+  förbi 3,0 **och** att klamningen fungerar när taket sätts lågt.
+
+## v1.5.0 (2026-12-14)
+Tre saker som gör att regulatorn kan använda den auktoritet v1.4.1 gav den —
+och som tar bort de sätt den kunde ljuga på.
+
+- **INTERPOLERAT BANDMINNE.** Uppslaget var `bias = bands[int(kold // 5) * 5]`,
+  en stegfunktion: `kold` −5,1 gav band −10:s värde och −4,9 gav band −5:s.
+  Det är ett **hopp** i korrigeringen vid varje bandgräns, och minnet har
+  mångdubbelt P-ledets auktoritet (`k_p` 0,5 mot upp till 10 K bias) — en natt
+  som driver över −5,0 °C fick framledningen att hoppa flera grader. Nu
+  interpoleras linjärt mellan bandets undre gräns och nästa bands
+  (`_bias_at`), så kurvan är kontinuerlig över gränserna. Vid `frac = 0`
+  returneras bandets eget värde, så allt som ligger exakt på en bandgräns är
+  oförändrat. Utanför det inlärda området trappas det ned mot 0 (okänt band =
+  ingen inlärd korrigering).
+- **ANTI-WINDUP.** Står korrigeringen redan på taket i den riktning felet
+  pekar slutar `bias` att integrera. Förut klipptes den bara, vilket med 10 K
+  tak betyder att varje extra steg under en lång avvikelse blir en skuld som
+  ska betalas tillbaka i veckor. Nu stannar den där den kan göra nytta.
+- **KAMIN-UTSLAG (`kamin_deflect_gain`, 5,0).** Under en kamin-/sol-episod är
+  rumstemperaturen inte vår. Då räcker det inte att pausa inlärningen — vi
+  måste också **backa**. Med `k_p` 0,5 gav 1,7 K över börvärde 1 K
+  korrigering; Ngenic tog 19 K framledning under brasan 12/12 (TVw 38 → 19 °C,
+  primärflödet 180 → 14 l/h). Nu ger episoden
+  `corr = −min(tak, 5,0 · (rum − börvärde))`, alltså **−8,5 K** vid 1,7 K över.
+  Utslaget går **utanför** `bias`, kan aldrig läras in, och försvinner när
+  episoden släpps.
+- Styrning-sidan visar nu episodens utslag och auktoriteten räknad hela vägen
+  till framledning (`±10 °C ≈ ±9,8 °C framledning`), så man ser vad taket
+  betyder i praktiken.
+- 6 nya tester: bandminnets kontinuitet över gränsen (inkl. `frac = 0`,
+  halvvägsvärden och nedtrappning utanför tabellen), interpoleringen genom
+  `auto_regulate`, kamin-utslaget (storlek, frigöring, tak, att det aldrig
+  värmer) och anti-windup i båda riktningarna. Tre befintliga tester
+  uppdaterade där den gamla klippningen nu ersatts av anti-windup.
+
+
+## v1.6.0 (2026-12-14)
+- **KURVKOMMISSIONERING.** Målet är att RVA:n ska ha rätt kurva så att
+  regulatorn bara behöver gasa och bromsa. Ny ren funktion
+  `commission_curve()` räknar om det inlärda bandminnet till RVA:ns **egna**
+  parametrar och visar resultatet på Hem:
+
+  | Rad | Vad | Register |
+  |---|---|---|
+  | 60 | lutning S1 (x10; 13 = 1,30) | 3.15 |
+  | 64 | parallellförskjutning, -4,5...+4,5 K | 4.14 |
+
+  Matematiken: med `corr = a + b*(20 - TAgem)` blir `TVw_var` identisk med
+  RVA:ns egen formel om `P = 0,75*S*a` och `S' = S*(1 + 0,75*b)`. En konstant
+  del blir parallellförskjutning, en temperaturberoende del blir lutning.
+  **Vi kan bara flytta kurvan parallellt** via QAC31-emuleringen - lutningen
+  sitter i rad 60 och måste ställas på enheten.
+- Två svar beroende på om minnet lutar: `|dS1| < 0,5` ger bara rad 64, och då
+  är `P = 0,75*S*medel(corr)` (huset ligger rätt i hela registret). Annars
+  rad 60 och 64 som ett **par**, där den raka linjens intercept blir P.
+  Eftersom interceptet är värdet vid TAgem = 20 C - lätt att feltolka -
+  skickar funktionen alltid med en tabell över vad ändringen gör vid
+  -20...+5 C utetemperatur. Negativ delta = lägre framledning.
+- Verifierat mot det kända felet: ett plant bandminne på -1,33 C ger
+  rad 64 = **-1,3 K** över hela registret - dvs precis det stående fel vi mätte
+  upp (`room = 21,94 + 0,092*outdoor`, ca 2 400 kr/år).
+- Nya nycklar i `auto` för RVA:ns faktiska läge: `rva_s1` (13,0),
+  `rva_shift_k` (0,0), `rva_shift_max_k` (4,5), `rva_s1_min` (2,5),
+  `rva_s1_max` (40,0). Verktyget räknar **relativt** nuvarande läge, så en
+  andra justering räknas därifrån och inte från noll.
+- Rapporterar också `left_for_regulator_k`: hur mycket som återstår för
+  regulatorn att gasa och bromsa med när kurvan är kommissionerad.
+- 6 nya tester: plant minne ger bara förskjutning (och rätt K), lutande minne
+  ger par med temperaturberoende delta, att den vägrar gissa på för få band,
+  klämning mot RVA:ns gränser (rad 64 +/-4,5 K, rad 60 2,5...40,0), att den
+  räknar relativt nuvarande läge, och att Hem-sidan visar blocket.
+
+
+## v1.6.1 (2026-12-14)
+- **INFLUENCE AR INTE KORRIGERINGEN.** `influence = inject - ute` ar summan av
+  `offset + vind + sol + prognos - corr`. Matt pa `sensor.mqtt_rva_heat_influence`
+  8-13/12 (991 prover): |influence| lag over 3 K **40,6 %** av tiden, over 5 K
+  24,4 %, och nadde **8,14 K** - trots att `corr` var klippt vid 3. Det var
+  alltsa inte regulatorn som gjorde de 8 graderna, och det gick inte att se av
+  siffran. Uppdelningen finns nu i koden och i UI:t:
+  - `compute_inject_parts()` returnerar `(inject, influence, delar)` med varje
+    terms bidrag (`offset`, `vind`, `sol`, `prognos`, `bas`).
+    `compute_inject()` ar kvar som tunn wrapper med samma signatur som forut.
+  - Hem-sidan visar raden `influence = offset -1,00 + vind -8,00 + sol +0,20
+    ... - regulator -3,00 = -7,30 C`, sa man ser om en stor influence ar
+    vinden eller regulatorn.
+  - Delposterna publiceras som JSON pa `inject/parts` (retain) sa de gar att
+    grafa i HA. Influence ensam sager inget om VILKEN term som drog.
+- Exemplet ar inte hypotetiskt: med `koldfaktor_gain = 1,0` ger en vindkyla pa
+  8 K hela -8 K pa influence utan att regulatorn ror sig. Ar det sa, ar det
+  `koldfaktor_gain` som ska ned, inte kurvan som ska flyttas - och
+  kommissioneringsverktyget i v1.6.0 kommer att se vindtermen som brus i
+  bandminnet.
+- 3 nya tester: uppdelningens matematik (att delarna summerar till influence),
+  att vindtermen ensam kan forklara de 8 graderna (och hur den skalas med
+  `koldfaktor_gain`), samt att Hem-sidan visar termerna.
+
+- v1.6.2: den gamla lutningsraden håller tyst när en kamin-/sol-episod är
+  öppen. 14/12-logen visade "inlärning pausad: kamin/ugn? rumstemp stiger mer
+  än 0.3 C/h" tre gånger på 53 minuter (06:47, 07:30, 07:40) — tre separata
+  utslag, för nyckeln "slope" rensas varje gång vakten släpper. Det var ren
+  loggbrus: i shadow-läge är `bias` redan fryst, och `balanseffekten` lärde
+  inte heller (fel +0,4 C, utanför dödbandet). Nu finns en rad när episoden
+  öppnas och en när den släpps.
+
+
+## v1.7.0 (2026-12-14)
+- **RUMSGIVAREN BLIR ALDRIG TRÅDAD.** Bindande: ingen trådad rumsmätare
+  kommer att sättas upp. Den som finns är trådlös och rapporterar vid ändring
+  — uppmätt 0,2 °C upplösning och median 50 min mellan proverna
+  (`zigbee2mqtt/Matsal-Kök`). Allt som kräver fin rumsupplösning måste bort,
+  inte skruvas på.
+- **`avg_window_s` 1800 → 10800 (3 h).** Fältfiltret måste spänna flera
+  prover. Med 30 min rymdes 0–1 prov, så kravet `len(hist) >= 2` föll och
+  regulatorn använde det **momentana** kvantiserade värdet — 0,2 °C rakt in i
+  `k_p`. 3 h ger 3–4 prover vid 50 min kadens. För ett hus med 48 h
+  tidskonstant är 3 h filtrering ingenting.
+- **`learn_slope_max_c_h` 0,3 → 0,8, med kvantiseringsgolv.** Ett 0,2 °C-steg
+  i ett 45-minutersfönster är **0,27 K/h**, så tröskeln 0,3 betydde i
+  praktiken "ett kvantsprång för 20 min sedan". Det är därför 14/12-logen
+  visade `kamin/ugn?` tre gånger på 53 minuter (06:47, 07:30, 07:40) — tre
+  utslag av givarens kvantisering, inte tre brasor.
+- Ny nyckel **`room_res_c` (0,2)**. `auto_regulate` lägger ett golv på
+  lutningströskeln: `2,5 · room_res_c / (slope_window_s/3600)`. Med 0,2 °C och
+  45 min blir det **0,67 K/h** — tröskeln kan aldrig ställas under vad givaren
+  kan upplösa. Med en bättre givare faller golvet automatiskt (0,0625 °C ger
+  0,21 K/h, då gäller configen igen), och `room_res_c = 0` stänger av golvet.
+- Loggraden skriver den **effektiva** tröskeln och varför, inte configens
+  råvärde.
+- 3 nya tester: att golvet räknas rätt (och faller med bättre givare / utan
+  känd upplösning), att **ett** kvantsprång inte pausar inlärningen men tre
+  gör det, samt att defaultvärdena är dimensionerade för en långsam trådlös
+  givare (fönstret ger medel av tre prover, inte det momentana värdet).
+- Konsekvens för resten: kamin-episoden (v1.4.0) är redan nivåbaserad och
+  behöver ingen lutning, och kurvkommissioneringen (v1.6.0) arbetar i
+  dygnsmedel — båda är oberoende av givarens upplösning. Lutningsvakten är nu
+  bara en grov backstop för den fallande flanken.
+
+- v1.7.0 (forts.): kamin-utslaget räknas nu **före** dödbandsreturen och
+  tillämpas även där. Med ett 3-h-medel kan rummet vara 2,4 K över börvärde
+  medan det filtrerade felet ligger inom dödbandet — och då tog
+  dödbandsreturen bort hela utslaget medan värmen fortsatte för fullt.
+  Episoden döms på det **momentana** rumvärdet (ett kaminlyft är minst 0,6 K =
+  tre kvantsprång, så kvantiseringen drunknar), medan bias (±0,3 K) ser det
+  filtrerade `ar`. Små beslut filtreras, stora gör det inte.
+
+
+## v1.7.1 (2026-12-14)
+- **RÄTTELSE av v1.6.1.** Din `injector`-konfig har `offset_c = 0.0`,
+  `koldfaktor_gain = 0.0`, `solar_gain = 0.0`, `pre_gain = 0.0`. Då är
+  `influence = inject − ute = −corr` **exakt** — det finns ingen vindterm,
+  ingen solterm, ingen offset. Min förklaring i v1.6.1 ("det var vinden, inte
+  regulatorn") gäller alltså **inte** din konfig, och den tas tillbaka.
+  Det som står kvar är att influence-serien 8–13/12 nådde ±8,1 K medan
+  `max_correction_c` var 3,0 — vilket inte går ihop om gains var 0 också då.
+  Serien kan därför inte användas som bevis för någondera sidan: antingen var
+  configen en annan den veckan, eller taket. Det är precis vad uppdelningen i
+  v1.6.1 gör möjligt att svara på framöver — `inject/parts` visar varje term
+  för sig.
+  Notera också att influence-serien **dör** efter 12-11 (2 prover 12-12, 1
+  prov 12-13): med alla gains 0 och en stabil `corr` ändras aldrig värdet, och
+  då skriver HA ingen ny rad. En platt sensor är inte en trasig sensor.
+- **BANDMINNET INDEXERAS PÅ DET SOM DRIVER KURVAN.** Med
+  `koldfaktor_gain = 0` får RVA:n bara `ute`, men minnet indexerades på
+  **köldfaktorn**. Två dagar med samma `ute` men olika vind hamnade därför i
+  olika band och lärde olika saker, fast anläggningen såg exakt samma sak —
+  och `commission_curve()` fick en lutning som delvis var vind, inte kurva.
+  Ny parameter `band_ref` i `auto_regulate`: anroparen skickar `ute` när
+  vindtermen är avstängd, annars `None` (= köldfaktorn, gamla beteendet).
+  Interpoleringen och `k_upp` följer samma källa.
+- 2 nya tester: att samma `ute` med olika vind hamnar i samma band (och att
+  gamla beteendet gäller utan `band_ref`), samt att ett oanvändbart `band_ref`
+  faller tillbaka på köldfaktorn i stället för att krascha.
+
+
+## v1.7.2 (2026-12-14)
+- **NYA DEFAULTVÄRDEN NÅR ALDRIG EN BEFINTLIG INSTALLATION.** `merge()` i
+  `load_config()` fyller bara **saknade** nycklar. Har `config.json` redan
+  `avg_window_s`, `learn_slope_max_c_h` och `max_correction_c` ligger de kvar
+  för alltid — hur många nya defaults som helst kan läggas till ovanpå. Det
+  upptäcktes på Eriks config 14/12: där stod fortfarande **1800 / 0,3 / 3,0**,
+  dvs v1.7.0:s och v1.4.1:s ändringar hade aldrig nått honom, trots att båda
+  varit i drift i dagar. Migreringen höjer nu de tre **exakt gamla
+  defaultvärdena** (3,0 → 10,0 · 1800 → 10800 · 0,3 → 0,8) och skriver varför i
+  loggen. Allt annat är ett medvetet val och lämnas i fred — även bandminnet.
+  Mönstret är detsamma som `power_backup_kw → power_tap_kw` (v1.3.0) och
+  `max_correction_c` (v1.4.1): **en gammal default är inte en inställning.**
+- **KURVKOMMISSIONERINGEN VÄGRAR KOMMISSIONERA ETT KONTAMINERAT MINNE.**
+  `commission_curve()` fick `consistent`: en rät linje i (20 − köldfaktor) ska
+  förklara bandminnet, annars är minnet inte ett kurvfel utan ett minne som
+  lärt sig av brasor och trasiga vakter. Provet är **residualen** (medelavstånd
+  till bästa räta linje), inte spridningen.
+  - Friska minnen i testerna: residual **0,01** (plant) och **0,06** (lutande).
+  - Eriks config: `{-15: +0,74, −10: −2,57, −5: −1,44, 0: −0,07}` → residual
+    **1,17 K**, spridning 3,31 K. Minnet säger att huset behöver **mer** värme
+    vid −15 än vid −10, vilket ingen kurva kan uttrycka.
+  - Utan spärren hade verktyget föreslagit **rad 64 = −0,8 K** — ur ett minne
+    som innehåller brasan 12/12. Nu blir svaret `mode: none`, tom tabell och
+    beskedet "nollställ det och låt regulatorn lära om".
+  - Ett första utkast krävde också **liten spridning** (`≤ max(1,5; 0,45·4,5)`).
+    Det var fel och togs bort innan commit: en riktig lutning har per
+    definition stor spridning över registret (testfallet ligger på 1,8 K) — den
+    regeln hade blockerat precis det verktyget finns för att göra.
+- Vyn (`bands_and_status`) visar **ingen** rad 60/64-tabell när minnet är
+  inkonsekvent, bara beskedet. Ett förslag man inte kan lita på är värre än
+  inget förslag: då ställer man in en kurva efter en brasa och låser in felet i
+  enheten, där regulatorn inte kommer åt det.
+- 5 nya tester: att de tre gamla defaultsen höjs (och att handjusterade värden
+  som 900/3600/7200 s lämnas i fred), att migreringen inte rör bandminnet eller
+  `k_p`, att ett inkonsekvent minne ger `mode: none` + tom tabell medan både
+  plant och lutande friskt minne passerar, att `consistent` alltid finns med
+  (även utan minne, så vyn inte kan krascha på `KeyError`), samt att vyn
+  döljer förslaget.
+
+
+## v1.7.3 (2026-12-14)
+- **CHIPEN "Inlärning PÅ (shadow)" LOVADE MER ÄN DEN HÖLL.** Etiketten på Hem
+  tittade bara på `auto.enabled` och `injector.mode`. Med `learn_in_shadow`
+  `"off"` (default) lär **bias ingenting** (`bias_hold = shadow_freeze`),
+  `k_upp` ingenting (kräver `mode == "active"`), och bara **balanseffekten**
+  lär vidare. Chippen sa alltså "PÅ" om en inlärning som var fryst — och
+  eftersom `bands` dessutom är nollställt ser man inget lärande någonstans,
+  vilket är förvirrande på exakt det sätt etiketten ska förhindra.
+  - `shadow` + `learn_in_shadow: "off"` → **"Shadow: bara balanseffekten lär"**
+  - `shadow` + `learn_in_shadow: "on"` → "Inlärning PÅ (shadow: allt lär)"
+  - `active` → "Reglering PÅ (active)", `enabled: "off"` → "Inlärning AV"
+- 1 nytt test: att etiketten följer `learn_in_shadow` i alla fyra lägena.
+
+
+## v1.7.4 (2026-12-14)
+- **`docker compose pull` FUNGERAR NU.** Compose hoppar över tjänster som har
+  `build:` (`skipped: buildable`). Så länge `build: .` låg i
+  `docker-compose.yml` fanns det alltså **ingenting att hämta** — en ny tagg
+  kunde se deployad ut utan att vara det, och det var precis vad som hände
+  14/12 (imagen `:v1.7.3` innehöll v1.7.2:s kod).
+  - `docker-compose.yml` hämtar nu `ghcr.io/eswede/mqtt-rva-heat:latest` och
+    innehåller ingen `build:`.
+  - Lokal build flyttad till **`docker-compose.build.yml`** (fristående,
+    `image: mqtt-rva-heat:dev` + `build: .`, samma container-namn och
+    data-katalog — de två är utbytbara).
+- **IMAGEN FICK BARA EN TAGG.** `docker/metadata-action` med standardinställning
+  gav exakt `v1.7.3` och ingenting annat — ingen `latest`, ingen `1.7`.
+  Workflowen anger nu `type=semver,pattern={{version}}`,
+  `{{major}}.{{minor}}`, `type=ref,event=tag` och `type=sha`, så en tagg ger
+  `1.7.4`, `1.7`, `v1.7.4`, `sha-…` och (`latest=auto`) **`latest`**. Utan
+  `latest` kan ingen compose-fil peka på "senaste".
+- **VERSIONEN SYNS I LOGGEN.** `Dockerfile` tar `ARG MRH_VERSION` (CI skickar
+  taggnamnet) och `app.py` skriver den i första raden:
+  `startar: mqtt-rva-heat v1.7.4 - webb på port 8080, …`. Kör man ur källkoden
+  står det `dev`. Annars är `:latest` en svart låda: taggen flyttar sig och
+  ingenstans står det vad man faktiskt fick.
+- README: "Kom igång" visar `docker compose up -d` mot registret,
+  `docker compose pull && docker compose up -d` för uppdatering, och
+  build-filen för lokal utveckling.
+- 1 nytt test som läser de två filerna: huvudfilen får inte innehålla `build:`,
+  byggfilen måste göra det. Regeln är för enkel att bryta av misstag.
+
+
+## v1.7.5 (2026-12-14)
+- **DOCKERFILE:N BYGGDES BARA VID TAGG-PUSH.** `docker-image.yml` triggar på
+  `push: tags: ["v*"]` och ingenting annat — så en trasig Dockerfile (fel
+  `COPY`, glömd `requirements.txt`-rad, `ARG` som inte sätts) upptäcktes först
+  när releasen redan var taggad och imagen skulle publiceras. v1.7.4:s
+  `ARG MRH_VERSION`/`ENV` byggdes aldrig i CI före merge; den bevisades först
+  av tagg-bygget 10:01, i efterhand.
+  - Nytt jobb **`docker-build`** i `test.yml`, som körs på varje PR och varje
+    push (samma triggers som testerna): bygger imagen med
+    `push: false`, `platforms: linux/amd64` (ingen qemu) och
+    `cache-from/to: type=gha`.
+  - Jobbet **startar också imagen** och läser startloggen. Att bygga är inte
+    samma sak som att starta: steget fångar att processen kommer upp, att
+    `/data` går att skriva i, att webben lyssnar — och att versionen från
+    `build-arg` faktiskt når `app.py`, dvs att `:latest` inte är en svart låda.
+    Versionen sätts till `ci-<sha>` i CI, så den kan aldrig förväxlas med en
+    riktig release.
+  - `docker-build` syns nu bland PR-checkarna, vid sidan av `test` och
+    `firmware-compile` — tidigare fanns ingen dockerkontroll alls förrän vid
+    release.

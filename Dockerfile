@@ -1,4 +1,9 @@
 FROM python:3.13-slim
+# v1.7.4: versionen in i imagen vid bygget (CI skickar taggnamnet), sa att
+# startloggen sager vilken version som faktiskt kor. Utan den ar `:latest` en
+# black box: taggen flyttar sig och ingenstans star det vad man fick.
+ARG MRH_VERSION=dev
+ENV MRH_VERSION=${MRH_VERSION}
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

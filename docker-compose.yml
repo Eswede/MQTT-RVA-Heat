@@ -1,6 +1,11 @@
 services:
   mqtt-rva-heat:
-    build: .
+    # v1.7.4: imagen hamtas fran registret - inte fran en lokal build.
+    # Med `build:` i DEN HAR filen hoppar `docker compose pull` over tjansten
+    # ("skipped: buildable") och da finns det ingenting att uppdatera. Det var
+    # precis sa en ny tagg kunde se ut att vara deployad utan att vara det.
+    # Bygger du lokalt fran kallkoden anvander du docker-compose.build.yml.
+    image: ghcr.io/eswede/mqtt-rva-heat:latest
     container_name: mqtt-rva-heat
     restart: unless-stopped
     ports:
@@ -9,7 +14,7 @@ services:
       - ./data:/data
     environment:
       - TZ=Europe/Stockholm
-    healthcheck:   # v0.27: docker ps visar (healthy) när webben svarar
+    healthcheck:   # v0.27: docker ps visar (healthy) nar webben svarar
       test: ["CMD", "python", "-c",
              "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=4)"]
       interval: 30s

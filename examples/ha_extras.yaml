@@ -3,10 +3,14 @@
 #
 # Innehåll:
 #   1. FJV-energi (kWh) från Kamstrup-MQTT + dygnsmätare
-#   2. Kamin-knapp (input_boolean) som publicerar 1/0 på MQTT
-#      -> bind rollen "kamin_on" i MQTT RVA Heats Topicutforskaren
-#   3. Larm om MQTT RVA Heat-tjänsten dör (heartbeat/LWT) - HA ska INTE tysta
+#   2. Larm om MQTT RVA Heat-tjänsten dör (heartbeat/LWT) - HA ska INTE tysta
 #      datainsamlingen en hel vinter utan att någon märker det
+#
+# OBS v1.4.0: kamin-knappen är BORTTAGEN. Rollen "kamin_on" finns inte längre.
+# En manuell toggle kan glömmas kvarlåtande (retained "1" i timmar) och då
+# pausas inlärningen i onödan. Kamin-/sol-episoden känns igen av
+# rumstemperaturen själv: rum över börvärde + dödband + kamin_lift_c i 30 min
+# öppnar episoden, och den släpps först när rummet legat i dödbandet i 30 min.
 #
 # Lägg in relevanta delar i configuration.yaml (eller paket-fil) och starta
 # om HA. Andra system-larm bygger du på samma mönster (deras heartbeat-topic
@@ -45,41 +49,7 @@ utility_meter:
 # rollen fjv_energy_mwh kopplas till "fjv/kamstrup/values|energy" i
 # Topicutforskaren - HA-sensorn ovan är för grafer/dygnssummor.
 
-# --- 2. Kamin-eventlogg (viktigast för marsregressionens sol/vind-filter) -
-input_boolean:
-  erik_kamin:
-    name: "Kamin"
-
-# Publicera knappens läge till en topic som MQTT RVA Heat prenumererar på.
-# Efter restart av HA: slå på/av en gång så topic blir retained.
-automation:
-  - id: erik_kamin_pub_on
-    alias: "Kamin: publicera PÅ"
-    trigger:
-      platform: state
-      entity_id: input_boolean.erik_kamin
-      to: "on"
-    action:
-      - service: mqtt.publish
-        data:
-          topic: "erik/kamin"
-          payload: "1"
-          retain: true
-  - id: erik_kamin_pub_off
-    alias: "Kamin: publicera AV"
-    trigger:
-      platform: state
-      entity_id: input_boolean.erik_kamin
-      to: "off"
-    action:
-      - service: mqtt.publish
-        data:
-          topic: "erik/kamin"
-          payload: "0"
-          retain: true
-# Sedan: MQTT RVA Heat -> Topics -> sök "erik/kamin" -> roll "kamin_on" -> Använd.
-
-# --- 3. Larm: MQTT RVA Heat-tjänsten (LWT) ------------------------------------
+# --- 2. Larm: MQTT RVA Heat-tjänsten (LWT) ------------------------------------
   - id: mrh_larm
     alias: "Larm: MQTT RVA Heat offline"
     trigger:

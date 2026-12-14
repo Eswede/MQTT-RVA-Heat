@@ -1,0 +1,30 @@
+# v1.7.4: LOKAL BUILD fran kallkoden (utveckling). Publicerar ingenting.
+#
+#   docker compose -f docker-compose.build.yml up -d --build
+#
+# Samma container-namn och samma data-katalog som docker-compose.yml, sa de tva
+# ar utbytbara: den har bygger fran det du har i katalogen, den andra hamtar
+# ghcr.io/eswede/mqtt-rva-heat:latest. Kor bara en av dem i taget.
+#
+# Varför tva filer? Jo, for att `docker compose pull` hoppar over tjanster som
+# har `build:` ("skipped: buildable"). Sa lange build lag i docker-compose.yml
+# gick det inte att uppdatera en installation med pull.
+services:
+  mqtt-rva-heat:
+    image: mqtt-rva-heat:dev
+    build: .
+    container_name: mqtt-rva-heat
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Europe/Stockholm
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 20s

@@ -32,10 +32,20 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # v1.7.4: TAGGARNA AR AVSIKTLIGA. Standardlaget i metadata-action ger
+      # bara `ref,event=tag`, dvs exakt `v1.7.3` och ingenting annat - ingen
+      # `latest`, ingen `1.7`. Da kan en docker-compose.yml inte peka pa
+      # `latest`, och `docker compose pull` har inget att hamta. Semver-typerna
+      # nedan ger 1.7.3, 1.7 och (via flavor latest=auto) latest.
       - uses: docker/metadata-action@v5
         id: meta
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=tag
+            type=sha
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -43,3 +53,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # sa att loggen sager vilken version som faktiskt kor
+          build-args: |
+            MRH_VERSION=${{ github.ref_name }}

@@ -40,6 +40,8 @@ from regulator import (  # noqa: F401 - publika via app.*
                        parse_esp32_status, ESP32_STATUS_MAX_AGE_S,
                        injector_stale, esp32_chip, clip_inject, _slope_c_h,
                        _t1_netfault, _parse_next_target, _next_deadline_ts,
+                       _bias_at, _band_key, _band_value, commission_curve,
+                       compute_inject_parts,
                        _k_upp_for, learn_k_upp, evaluate_next_target,
                        auto_regulate, apply_regulation)
 from regulator import compute_inject as _compute_inject
@@ -80,6 +82,10 @@ HEARTBEAT_FILE = DATA / "heartbeat"
 DATA.mkdir(parents=True, exist_ok=True)
 
 WEB_PORT = int(os.environ.get("MQTT_RVA_HEAT_PORT", "8080"))
+# v1.7.4: satts som ARG/ENV i Dockerfile fran taggnamnet (CI). Kor man ur
+# kallkoden star det "dev". Utan det har gar det inte att svara pa "vilken
+# version kor jag?" nar imagen heter :latest.
+VERSION = os.environ.get("MRH_VERSION", "dev")
 CYCLE_S = 60  # injektionsberäkning/publicering/logging
 
 # ---- logg rakt till stdout: `docker logs mqtt-rva-heat` -----------------------------
@@ -112,7 +118,11 @@ ROLES = {
     "fjv_energy_mwh":    "Fjärrvärme-energi, ACKUMULERAD räknare i MWh (Kamstrup 'energy', format 123.456 = 1 kWh upplösning. Bind som 'fjv/kamstrup/values|energy'; tim-delta loggas som kWh)",
     "fjv_volume_m3":     "Fjärrvärme-volym, ACKUMULERAD räknare (m3; Kamstrup 'volume')",
     "fjv_tempdiff_k":    "Kamstrup tempDiff (mätarens egna delta-T, K)",
-    "kamin_on":          "Kamin på/av (1/0) - valfri händellogg, filtrerar marsregressionen",
+    # v1.4.0: rollen "kamin_on" är BORTTAGEN. En manuell toggle kan glömmas
+    # kvarlåtande (retained "1" i timmar) och då pausas inlärningen i onödan;
+    # kamin-/sol-episoden känns igen av rumstemperaturen själv (se
+    # _kamin_episode i regulator.py). Gamla config.json-kopplingar städas
+    # automatiskt av prune_stale_roles().
     # v1.2: sekundärsidan = husets EGEN krets (RVA -> radiatorerna). Primärsidan
     # är fjärrvärmenätet (t1_c/t2_c från Kamstrup). Två givare matas in på
     # mqtt-rva-heat/sec/... - idag från HA/Zigbee, i morgon från ESP32:ns
@@ -161,23 +171,66 @@ DEFAULT_CONFIG = {
         "learn_rate": 0.05,      # band-minnets steg per lärtillfälle (I-ledet)
         "learn_interval_s": 900, # lär max var 15 min: huset svarar i timmar
         "deadband_c": 0.3,       # fält inom dödbandet: inget nytt lärande
-        "avg_window_s": 1800,    # fältfilter: medel av RÅ rumstemp senaste 30 min
+        # v1.7.0: fönstret MÅSTE spänna flera prover. Rumsgivaren är trådlös
+        # och rapporterar bara vid ändring: uppmätt median 50 min mellan
+        # proverna (Matsal-Kök, 0,2 C upplösning). Med 1800 s rymdes 0-1 prov,
+        # så filtret föll tillbaka på det MOMENTANA kvantiserade värdet - och
+        # 0,2 C rakt in i k_p. 3 h ger ~3-4 prover.
+        # OBS: en trådad rumsgivare kommer aldrig att sättas upp. Allt som
+        # kräver fin rumsupplösning måste bort, inte skruvas på.
+        "avg_window_s": 10800,   # fältfilter: medel av RÅ rumstemp senaste 3 h
+        "room_res_c": 0.2,       # rumsgivarens kvantisering (0,2 C) — sätter golvet för lutningsvakten
         "band_size": 5,          # köldfaktorbandens bredd, °C
         "power_gain": 0.5,       # grader inject per kW effectgap (snabb innerslinga)
         "power_max_age_s": 900,  # effectvandet far vara max 15 min gammalt
-        # DHW-gate v0.19: primär indikator är wmbus-tappvattenflödet
-        # (tapwater_flow_m3h: radiatordrift = 0, dusch = 0,3-1,1 m3/h).
-        # Backup: fjv-effekt > power_skip_kw. Primärflödestestet PENSIONERAS:
-        # djukkyla 26/11 körde ren radiatorlast (5,5-8,2 kW) med 300-340 l/h
-        # => 57 min falska tappstopp. Nya nycklar backfills automatiskt av
-        # load_config till gamla config.json.
-        "tapflow_skip_m3h": 0.05,  # m3/h tappvatten: över = tappstopp
-        "power_skip_kw": 8.0,    # kW fjv-effekt: över = backup-tappstopp
-        "flow_skip_lh": 300.0,   # PENSIONERAD i v0.19 (läses inte längre)
+        # DHW-gate v1.3.0: PRIORITETEN VÄND. Fjy-effekten är primär indikator,
+        # tappmätaren är stöd. Utan acc-tank är tappvattnet en momentan last i
+        # värmeväxlaren (20-58 kW vid 385-1072 l/h, 1,3 kWh per händelse), och
+        # tappmätaren mäter ALLT vatten - 73 % av dess flödesminuter har
+        # primäreffekt under 8 kW. Se regulator.py för mätserien.
+        # Primärflödestestet PENSIONERAS: djupkyla 26/11 körde ren radiatorlast
+        # (5,5-8,2 kW) med 300-340 l/h => 57 min falska tappstopp. Nya nycklar
+        # backfills automatiskt av load_config till gamla config.json.
+        "power_tap_kw": 12.0,      # kW: effekt som bara tappvatten ger (huvudtröskel)
+        "tapflow_skip_m3h": 0.05,  # m3/h tappvatten: över = stödvillkor
+        "power_skip_kw": 8.0,      # kW: effektgolv för stödvillkoret (och fallback)
+        "flow_skip_lh": 300.0,     # PENSIONERAD i v0.19 (läses inte längre)
         # Händelsevakter v0.19: regulatorn lär bara i kvasi-jämvikt
         "slope_window_s": 2700,     # lutningsfönster på RÅ rumstemp (45 min)
-        "learn_slope_max_c_h": 0.3, # |lutning| över => vädring/kamin pausar lärandet
+        # v1.7.0: 0,3 gick inte att skilja från kvantiseringen. Ett 0,2 C-steg
+        # i ett 45-minutersfönster är 0,27 K/h, så tröskeln 0,3 betydde "ett
+        # kvantsprång för 20 min sedan" - 14/12 small den tre gånger på 53 min.
+        # Nu 0,8 (drygt tre språng), och auto_regulate lägger dessutom ett
+        # golv på 2,5 kvantiseringstrappor så värdet aldrig kan hamna under
+        # vad givaren kan upplösa.
+        "learn_slope_max_c_h": 0.8, # |lutning| över => vädring/kamin pausar lärandet
         "netfault_drop_c": 5.0,     # T1-dipp under timmedian => nätfel pausar lärandet
+        # v1.4.0: kamin-/sol-episod på NIVÅ, inte lutning (se _kamin_episode).
+        # Lutningsvakten ser bara flanken; en brasa håller rummet 1,5-2 K över
+        # börvärde i 12 h medan lutningen är ~0. Mätt 12-13/12: vakten pausade
+        # 3 av 62 lärticks, bias lärde -3,00 C (klippet). Med episoden: 46
+        # pausade, bias -0,32. Ingen toggle: episoden öppnas och släpps av
+        # rumstemperaturen själv.
+        "kamin_lift_c": 0.6,        # rum över börvärde + dödband => utanför var kontroll
+        "kamin_confirm_s": 1800,    # måste hålla 30 min innan episoden öppnas (brus)
+        "kamin_release_s": 1800,    # släpps först när rummet legat i dödbandet 30 min
+        "kamin_max_s": 43200,       # 12 h tak: en riktig överhettning ska läras ned
+        "kamin_solar_wm2": 15.0,    # solprognos över detta => etiketten "sol?" i loggen
+        # v1.5.0: hur hårt vi backar UNDER en episod. Rumstemperaturen är inte
+        # vår då, så vi ska inte smyga med k_p 0,5 - Ngenic tog 19 K
+        # framledning under brasan 12/12 (TVw 38 -> 19 C, flöde 180 -> 14 l/h).
+        # corr = -min(max_correction_c, gain * (rum - börvärde)): 1,7 K över
+        # börvärde ger -8,5 K. Utslaget går UTANFÖR bias och kan inte läras in.
+        "kamin_deflect_gain": 5.0,
+        # v1.6.0: RVA:ns EGET läge - det kommissioneringsverktyget räknar mot.
+        # S1 = rad 60 (3.15, lutning x10; 13 = 1,30), rad 64 = parallell-
+        # förskjutning i K. Rör regulatorn inte; det är vad DU ställer på
+        # enheten, och verktyget säger hur mycket det ska ändras.
+        "rva_s1": 13.0,
+        "rva_shift_k": 0.0,
+        "rva_shift_max_k": 4.5,
+        "rva_s1_min": 2.5,
+        "rva_s1_max": 40.0,
         # v0.22 (efter 12°-testet 1/12): bias-frys i shadow + settle-frys,
         # flödesgaterad nätfelsvakt, delad tapp-backup (se changelog ovan).
         "learn_in_shadow": "off",   # "off" = bias lär inte i shadow (felet kan inte stängas)
@@ -191,7 +244,10 @@ DEFAULT_CONFIG = {
         "boost_on_setpoint_change": "off",   # "on" = full fräs eco->comfort
         "boost_coast_s": 1800,               # antagen eftersläpningstid (lärs vid behov)
         "netfault_flow_lh": 20.0,    # T1-dipp = nätfel bara vid flöde över detta (stagnation annars)
-        "power_backup_kw": 12.0,     # effekt-backup när tappmätaren är färsk och säger 0.0
+        # v1.3.0: power_backup_kw läses bara som bakåtkompatibel fallback för
+        # power_tap_kw (så en handjusterad 12:a inte tappas). Nyckeln är kvar
+        # för att gamla config.json ska laddas utan varning.
+        "power_backup_kw": 12.0,     # (deprecated) fallback för power_tap_kw
         # v0.23 (eco-läge): schema i MRH, optimal start, felsäker fallback
         "next_target": None,       # {"target_c", "at": "HH:MM"} dagligen | {"target_c", "deadline": ISO} engång
         "fallback_target_c": 23.0, # passerad engångs-deadline utan nytt mål => detta mål (varmt hus)
@@ -206,7 +262,21 @@ DEFAULT_CONFIG = {
         "p_bal": {"25": 1.2, "20": 1.2, "15": 1.1, "10": 1.3, "5": 1.6,
                   "0": 2.2, "-5": 3.3, "-10": 4.6, "-15": 5.5, "-20": 5.9,
                   "-25": 7.0},   # band -> balanserad effekt (kW)
-        "max_correction_c": 3.0,
+        # v1.4.1: TAKET ÄR AUKTORITETEN, INTE GAINEN. `corr` är hur många grader
+        # vi fejkar om utetemperaturen (influence = inject - ute). Genom
+        # kurvan blir det: 10 K inject * 0,75 (¾-blenden, rad 70=1) * 1,30
+        # (S1=13) = +/-9,75 K framledning. Det är den hävstång vi har mot RVA:n.
+        # Med 3,0 K (gamla värdet) var hela auktoriteten +/-2,9 K framledning -
+        # medan Ngenic flyttade 19 K under en brasa 12/12 (TVw 38 -> 19 C,
+        # primärflödet 180 -> 14 l/h). 3 K kunde inte stänga en radiator.
+        # OBS: taket är inte detsamma som styrkan. Med k_p 0,5 ger ett fel på
+        # 2 K bara 1 K korrigering; det är bias (den långsamma inlärningen)
+        # som får korrigeringen att nå taket. Se docs/How-it-works.md.
+        "max_correction_c": 10.0,
+        # Inner effektslinga (minuter, inte timmar) ska INTE ha 10 K. Den får
+        # behålla sin gamla auktoritet, som tidigare råkade ärva
+        # max_correction_c.
+        "max_power_correction_c": 3.0,
         "sample_max_age_s": 1800,
         "bands": {},             # minnet: band -> inlärd korrigering (POSITIVT = mer värmebehov)
     },
@@ -247,9 +317,48 @@ def load_config() -> dict:
                 dst[k] = json.loads(json.dumps(v))
             elif isinstance(v, dict) and isinstance(dst[k], dict):
                 merge(dst[k], v)
+    # v1.3.0: power_tap_kw ersatter power_backup_kw som huvudtroskel. Har nagon
+    # handjusterat den gamla nyckeln ska vardet folja med - merge() hinner
+    # annars fylla power_tap_kw med default och da ar det gamla vardet borta.
+    if isinstance(cfg.get("auto"), dict) and "power_tap_kw" not in cfg["auto"]:
+        old_kw = cfg["auto"].get("power_backup_kw")
+        if old_kw is not None:
+            cfg["auto"]["power_tap_kw"] = old_kw
+    # v1.4.1: den gamla defaulten 3,0 K var rena rama vantan. Genom kurvan
+    # blev det +/-2,9 K framledning - Ngenic flyttade 19 K under brasan 12/12.
+    # Star det exakt 3,0 i en befintlig config.json ar det den gamla defaulten
+    # (inte ett handjusterat varde), sa da hojer vi den och sager till. Har
+    # nagon satt nagot annat lamnar vi det i fred.
+    # v1.7.2: merge() fyller bara SAKNADE nycklar - en befintlig config.json
+    # behaller sina gamla varden for alltid. Nya defaultvarden nar alltsa
+    # aldrig en befintlig installation. De tre nedan ar exakt de gamla
+    # defaultsen, sa vi hojer dem och sager till; allt annat lämnas i fred.
+    # (Upptackt pa Eriks config 14/12: avg_window_s 1800 och
+    # learn_slope_max_c_h 0,3 lag kvar trots att v1.7.0 andrade defaultsen.)
+    migrated = False
+    if isinstance(cfg.get("auto"), dict):
+        for key, old, new, why in (
+                ("max_correction_c", 3.0, 10.0,
+                 "gammal default var +/-2,9 K framledning, nu +/-9,75 K"),
+                ("avg_window_s", 1800, 10800,
+                 "30 min rymde 0-1 prov av en givare som rapporterar var 50:e "
+                 "minut; 3 h rymmer 3-4"),
+                ("learn_slope_max_c_h", 0.3, 0.8,
+                 "0,3 K/h gick inte att skilja fran givarens 0,2 C-"
+                 "kvantisering")):
+            cur = cfg["auto"].get(key)
+            if cur is None:
+                continue
+            try:
+                if abs(float(cur) - old) < 1e-9:
+                    cfg["auto"][key] = new
+                    migrated = True
+                    log(f"{key} {old:g} -> {new:g} ({why})")
+            except (TypeError, ValueError):
+                pass
     merge(cfg, DEFAULT_CONFIG)
     # v1.2.1: gallra rollkopplingar som inte längre finns i ROLES.
-    if prune_stale_roles(cfg):
+    if prune_stale_roles(cfg) or migrated:
         try:
             save_config(cfg)
         except OSError as exc:
@@ -324,6 +433,7 @@ _state = {
     "mqtt_error": "",
     "inject_c": None,
     "influence_c": None,
+    "inject_parts": None,
     "last_calc": 0,
     "last_weather_ok": 0,
     "weather_stale": False,
@@ -773,7 +883,10 @@ def on_message(client, userdata, msg):
             first = role not in _log_first
             _log_first.add(role)
         if first:
-            log(f"roll {role} = {val} ({msg.topic})   [första värdet]")
+            # v1.2.9: {:g} i stallet for ra float - "37.050000000000004"
+            # och 37.05 ar samma tal, men bara det ena gar att lasa.
+            shown = f"{val:g}" if isinstance(val, float) else val
+            log(f"roll {role} = {shown} ({msg.topic})   [första värdet]")
 
 
 def build_client():
@@ -1184,7 +1297,8 @@ def control_loop():
 
             ute_now = current_ute()
             p = CONFIG["injector"]
-            inject_c, influence_c = compute_inject(ute_now, w, p)
+            inject_c, influence_c, inject_parts = compute_inject_parts(
+                ute_now, w, p)
 
             # Regulatorn: ren funktion, all historik skickas som argument.
             a = CONFIG["auto"]
@@ -1207,6 +1321,17 @@ def control_loop():
             kold = w.get("koldfaktor_c")
             if kold is None:
                 kold = w.get("temp_c")   # fallboll: prognostemp som bandindex
+            # v1.7.1: bandminnet ska indexeras på det som FAKTISKT driver
+            # kurvan. Är vindtermen avstängd (koldfaktor_gain = 0, vilket är
+            # din konfig) får RVA:n bara `ute`, och då är köldfaktorn ett
+            # index på något anläggningen aldrig ser: två dagar med samma ute
+            # men olika vind hamnade i olika band och lärde olika saker.
+            band_ref = None
+            try:
+                if float(CONFIG["injector"].get("koldfaktor_gain") or 0.0) <= 0:
+                    band_ref = ute_now
+            except (TypeError, ValueError):
+                band_ref = None
             # RÅ rumstemp ur databasen (inte ar_c: rekursivt filter i v0.17);
             # lutningsvakten vill ha slope_window_s, nätfelsvakten T1-serien.
             hist_win = max(int(a["avg_window_s"]),
@@ -1231,7 +1356,9 @@ def control_loop():
                                            mode=CONFIG["injector"].get("mode"),
                                            setpoint_age_s=setpoint_age_s,
                                            injector_stale=bool(
-                                               _state["injector_stale"]))
+                                               _state["injector_stale"]),
+                                           solar_wm2=w.get("solar_wm2"),
+                                           band_ref=band_ref)
             if reg is not None:
                 with _lock:
                     _state["last_learn"] = reg["learn_ts"]
@@ -1241,21 +1368,55 @@ def control_loop():
                         f" -> bias {reg['new_bias']:+.2f} C"
                         + (f", effekt {reg['pw']} kW"
                            if reg["pw"] is not None else ""))
+                # v1.2.9: EN rad per tappstopp, inte en per cykel. Meddelandet
+                # inneholl tidigare live-siffror, och log_change dedupar pa hela
+                # strangen - sa dedupen slog aldrig till: ~51 handelser blev 116
+                # rader i en 26-timmarslogg. Nu loggas overgangen, och raden
+                # visar bada sidorna med sin egen alder (se tap_gate_msg).
+                with _log_lock:
+                    tap_was = _log_states.get("tap_prev")
+                    _log_states["tap_prev"] = bool(reg["pw_tap"])
+                # v1.4.0: kamin-/sol-episoden loggas utanför elif-kedjan -
+                # övergången finns bara i EN cykel, så ett samtidigt tappstopp
+                # får inte svälja raden. EN rad när episoden öppnas, EN när den
+                # släpps. Ingen toggle: regulatorn känner igen episoden själv.
+                if reg.get("kamin_changed"):
+                    st = reg.get("kamin_st") or {}
+                    if reg.get("kamin_active"):
+                        # råvärdet: episoden döms på det momentana rummet
+                        room = reg.get("kamin_room_c", reg["ar_c"])
+                        over = float(room) - float(reg["bor_c"])
+                        sol = reg.get("solar_wm2")
+                        sunny = False
+                        if sol is not None:
+                            try:
+                                sunny = float(sol) >= float(
+                                    a.get("kamin_solar_wm2", 15.0))
+                            except (TypeError, ValueError):
+                                sunny = False
+                        log("inlärning pausad: "
+                            + ("sol eller kamin/ugn? " if sunny
+                               else "kamin/ugn? ")
+                            + f"rum {room:.1f} C, {over:+.1f} K över "
+                            "börvärde"
+                            + (f" (sol {float(sol):.0f} W/m2)"
+                               if sunny else "")
+                            + " - pausar tills rummet är tillbaka inom "
+                            f"dödbandet ({a.get('deadband_c', 0.3)} C)")
+                    else:
+                        dur = 0.0
+                        t0 = st.get("t0")
+                        if t0:
+                            dur = max(0.0, now - float(t0)) / 3600.0
+                        peak = st.get("peak")
+                        log("inlärning återupptagen: rum "
+                            f"{reg['ar_c']:.1f} C efter {dur:.1f} h"
+                            + (f" (topp {float(peak):.1f} C)"
+                               if peak is not None else "")
+                            + " - bandminnet orört")
                 if reg["pw_tap"]:
-                    # detaljerna i meddelandet är de färska värdena; log_change
-                    # dedupar på hela strängen, så EN rad per pass räcker.
-                    det = [p for p in (
-                        f"effekt {reg['pw']} kW" if reg["pw"] is not None
-                        else None,
-                        f"flöde {reg['flow_lh']} l/h" if reg["flow_lh"] is not
-                        None else None,
-                        f"tappvatten {reg.get('tapflow')} m3/h"
-                        if reg.get("tapflow") is not None else None,
-                    ) if p]
-                    log_change("tap",
-                               "tappstopp: " + " / ".join(det)
-                               + " - balansinlärning och "
-                               "effekt-korrigeringen pausad")
+                    if not tap_was:
+                        log(tap_gate_msg(reg, samples, now))
                 elif reg.get("net_hold"):
                     # VÄRDESTABILT meddelande (t1_dip varierar varje cykel;
                     # log_change dedupar på strängen => EN rad per fel).
@@ -1264,6 +1425,15 @@ def control_loop():
                                f"{a.get('netfault_drop_c', 5.0)} C under "
                                "timmedian - bias och balanseffekt lär inte "
                                "under felet")
+                elif reg.get("kamin"):
+                    # v1.6.2: episoden har en egen rad (öppnas/släpps). Den
+                    # gamla lutningsraden får inte skriva över den - i v1.3.0
+                    # kunde den logga "kamin/ugn?" tre gånger på 53 minuter
+                    # (14/12 06:47, 07:30, 07:40) eftersom nyckeln "slope"
+                    # rensas varje gång vakten släpper. Ren loggbrus. Vi
+                    # nollar nyckeln så nästa riktiga lutningshändelse loggas.
+                    with _log_lock:
+                        _log_states.pop("slope", None)
                 elif reg.get("slope_hold"):
                     # VÄRDESTABILT meddelande (slope varierar varje cykel);
                     # ny rad först om riktningen växlar fallande/stigande.
@@ -1272,8 +1442,9 @@ def control_loop():
                                + ("vädring? rumstemp faller"
                                   if (reg.get("slope") or 0) < 0
                                   else "kamin/ugn? rumstemp stiger")
-                               + f" mer än "
-                               f"{a.get('learn_slope_max_c_h', 0.3)} C/h - "
+                               + " mer än "
+                               f"{reg.get('slope_max_c_h') or a.get('learn_slope_max_c_h')}"
+                               " C/h (golv för rumsgivarens kvantisering) - "
                                "bias och balanseffekt lär inte under händelsen")
                 elif reg.get("frozen") and reg.get("would_learn"):
                     # v0.22: värdetabilt meddelande per orsak; log_change
@@ -1344,10 +1515,17 @@ def control_loop():
                 with _lock:
                     _state["inject_c"] = inject_c
                     _state["influence_c"] = influence_c
+                    _state["inject_parts"] = inject_parts
                     _state["last_calc"] = time.time()
                 if publish_on:
                     client.publish(T("inject/temp_c"), inject_c,
                                    retain=True, qos=1)
+                    # v1.6.1: delposterna ut som JSON sa de gar att grafa i HA
+                    # (influence sjalv sager inget om VILKEN term som drog).
+                    if inject_parts:
+                        client.publish(T("inject/parts"), json.dumps(
+                            inject_parts, ensure_ascii=False),
+                            retain=True, qos=1)
                     client.publish(T("influence/c"), influence_c,
                                    retain=True, qos=1)
                 client.publish(T("mode"), CONFIG["injector"]["mode"],
@@ -1594,12 +1772,6 @@ nav.bottom a{display:flex;flex-direction:column;align-items:center;gap:3px;
 color:var(--mut);font-size:.68em;letter-spacing:.03em;padding:6px 12px;border-radius:12px}
 nav.bottom a.act{color:var(--accent)}
 nav.bottom svg{width:23px;height:23px}
-/* klickbar graf: hela kortet ar en lank (t.ex. till framsidan med mer
-   historik) men texten ska inte fargas som en vanlig lank */
-a.graph{display:block;color:inherit;text-decoration:none}
-a.graph:hover{text-decoration:none}
-a.graph .card{cursor:pointer;transition:border-color .16s ease}
-a.graph:hover .card{border-color:rgba(122,184,245,.5)}
 @media(max-width:600px){
  /* passage i sidled ar alltid ett fel pa en telefon */
  td,th{white-space:normal;overflow-wrap:anywhere}
@@ -1680,14 +1852,12 @@ DASH_T = """
 <span class="big">{{ bor }} °C</span>
 <a href="/tuning">Ändra i Styrning →</a></div>
 {{ reg_status }}
-{{ spark }}
 
 <h2>Väder, {{ place }} (Open-Meteo, lat {{lat}} lon {{lon}})</h2>
 <div class="card"><span>Ute / Köldfaktor</span><span class="big">{{ w_temp }} / {{ w_kold }} °C</span></div>
 <div class="card"><span>Vind / moln / sol</span><span class="muted">{{w_wind}} km/h, {{w_cc}} %, {{w_rad}} W/m²</span></div>
 <div class="card"><span>Prognos {{pre_h}} h</span><span class="muted">{{w_ft}} °C (ändring {{w_drop}})</span></div>
 <div class="card"><span>Köldfaktor prognos {{pre_h}} h</span><span class="muted">{{w_fk}} °C (ändring {{w_kold_drop}})</span></div>
-{{ w_forecast_svg }}
 """
 
 SETUP_T = """
@@ -1805,7 +1975,6 @@ TUNE_T = """
 <span class="big" id="v-inject">{{ inject }} °C</span></div>
 <div class="card"><span>Influence (vår Påverkan)</span>
 <span class="big" id="v-influence">{{ influence }} °C</span></div>
-{{ spark }}
 
 <h2>Formel</h2>
 <p class="muted">Inject = ute + offset + koldfaktor_gain·(köldfaktor − ute, enbart kyliga)
@@ -1817,7 +1986,7 @@ Influence = Inject − ute. Nollställda gains ger Inject = ute.</p>
 def render(body_t, dash=False, active="hem", **ctx):
     # autoescape=True: MQTT-payloads, topic-namn, söksträngar m.m. escapes
     # automatiskt (trasiga payloads kan inte sönder layouten). Betrodd
-    # intern HTML (spark/forecast/learn_table/pager/role_opts/diag) skickas
+    # intern HTML (learn_table/pager/role_opts/diag) skickas
     # in inslagen i Markup(...) av anroparen - se länkarna nedan.
     env = Environment(autoescape=True)
     body = env.from_string(body_t).render(**ctx)
@@ -1833,6 +2002,40 @@ def render(body_t, dash=False, active="hem", **ctx):
     return HTMLResponse(env.from_string(BASE_T).render(
         css=Markup(CSS), body=Markup(body), dash=dash, active=active,
         mqtt_ok=mqtt_ok))
+
+
+def tap_gate_msg(reg, samples, now) -> str:
+    """En rad for DHW-grinden - UTAN att peka ut en orsak.
+
+    Tappmataren (wmbus) sander var ~100 s, Multical 402 var 16:e. Vardena ar
+    alltsa aldrig samtidiga, och pausen kan komma fran endera grenen i
+    regulatorn. Darfor visas bada sidorna med sin egen alder, i stallet for att
+    app.py gissar vilken som utloste den - den logiken bor i regulatorn, och en
+    gissning har blir fel just nar tappmataren ar stendod.
+
+    Aldern ar poangen: ett tappvarde som ar 95 s gammalt ar inte en matning av
+    samma sekund som effekten, och det ska synas pa raden.
+    """
+    def age(role):
+        rec = samples.get(role) or {}
+        ts = rec.get("ts")
+        return f" ({int(now - ts)} s)" if ts else ""
+
+    parts = []
+    prim = []
+    if reg.get("pw") is not None:
+        prim.append(f"{float(reg['pw']):.1f} kW")
+    if reg.get("flow_lh") is not None:
+        prim.append(f"{float(reg['flow_lh']):.0f} l/h")
+    if prim:
+        parts.append("prim\u00e4rsida " + " / ".join(prim) + age("fjv_power_kw"))
+    if reg.get("tapflow") is not None:
+        parts.append(f"tappvatten {float(reg['tapflow']):.2f} m3/h"
+                     + age("tapwater_flow_m3h"))
+    if not parts:
+        parts.append("ok\u00e4nd orsak")
+    return ("tappstopp: " + " \u00b7 ".join(parts)
+            + " \u2014 balansinl\u00e4rning och effektkorrigering pausad")
 
 
 def fmt_age(ts):
@@ -1866,67 +2069,11 @@ def topic_diag(spec):
     return out
 
 
-def spark_svg(seconds=86400, link=None):
-    """Historikgrafer: Påverkan (Influence) + utetemperatur. På styrning-
-    sidan (24 h) är hela kortet en länk till framsidan där grafen visar
-    samma serier över 7 dygn."""
-    span = "24 h" if seconds <= 86400 else f"{seconds // 86400} dygn"
-
-    def path_for(key, color):
-        pts = read_series(key, seconds)
-        if len(pts) < 2:
-            return None, None
-        vals = [p[1] for p in pts]
-        lo, hi = min(vals), max(vals)
-        pad = (hi - lo) or 1.0
-        t0 = pts[0][0]
-        coords = " ".join(
-            f"{(p[0] - t0) / seconds * 600:.0f},"
-            f"{40 - (p[1] - lo) / pad * 36:.0f}" for p in pts)
-        # tidsaxel: klockslag vid 24 h, datum vid längre historik
-        if seconds <= 86400:
-            steps = list(range(0, seconds, 6 * 3600))
-        else:
-            steps = list(range(0, seconds, 86400))
-        if steps[-1] != seconds:
-            steps.append(seconds)
-        labels = ""
-        for i, off in enumerate(steps):
-            ts = t0 + off
-            txt = (time.strftime("%H:%M", time.localtime(ts)) if seconds <= 86400
-                   else time.strftime("%d/%m", time.localtime(ts)))
-            anchor = ("start" if i == 0 else
-                      "end" if i == len(steps) - 1 else "middle")
-            labels += (f'<text x="{off / seconds * 600:.0f}" y="55" '
-                       f'font-size="11" fill="rgba(232,236,246,.55)" '
-                       f'text-anchor="{anchor}">{txt}</text>')
-        svg = (f'<svg viewBox="0 0 600 58" '
-               f'style="width:100%;height:auto;display:block;margin-top:6px">'
-               f'<polyline fill="none" stroke="{color}" stroke-width="2" '
-               f'points="{coords}"/>{labels}</svg>')
-        return f"{lo:.1f}..{hi:.1f} °C ({span})", svg
-
-    def card(label, rng, svg):
-        inner = (f'<div class="card"><span>{label}&nbsp;'
-                 f'<span class="muted">{rng}</span></span>{svg}</div>')
-        if link:
-            return f'<a class="graph" href="{link}">{inner}</a>'
-        return inner
-
-    rng_p, svg_p = path_for("influence_c", "#7ab8f5")
-    rng_u, svg_u = path_for("ute_temp_c", "#6fd3e7")
-    html = ""
-    if svg_p:
-        html += card("Påverkan", rng_p, svg_p)
-    if svg_u:
-        html += card("Ute", rng_u, svg_u)
-    return html
-
-
 def ingangar_rows():
     """MQTT-ingångstabellen (roll, värde, senast, topic + diagnos). Visas
     överst på Topics-sidan - det är ett verktyg för att verifiera
     topic-kopplingarna, inte förstasidans jobb."""
+
     s = _state["samples"]
     rows = []
     for role in ROLES:
@@ -1949,19 +2096,6 @@ def dashboard():
         return RedirectResponse("/setup")
     w = _state["weather"]
 
-    forecast_svg = ""
-    series = (w or {}).get("series") or []
-    if series:
-        vals = [v for _, v in series]
-        lo, hi = min(vals), max(vals)
-        pad = (hi - lo) or 1.0
-        coords = " ".join(f"{i * 50},{40 - (v - lo) / pad * 36:.0f}"
-                          for i, (_, v) in enumerate(series))
-        forecast_svg = ('<div class="card"><span>Prognos 12 h</span>'
-                        '<svg width="600" height="44" style="margin-top:6px">'
-                        '<polyline fill="none" stroke="#7ab8f5" stroke-width="2"'
-                        f' points="{coords}"/></svg></div>')
-
     a = CONFIG["auto"]
     rec = _state["samples"].get("indoor_temp_c")
     ar = f"{rec['value']:.1f}" if rec else "-"
@@ -1980,6 +2114,57 @@ def dashboard():
                        " värmebehov: Inject sänks med samma belopp"
                        " (högre inject = fejk varmare = mindre värme).</p>")
     reg_status = ""
+    commission = ""
+    # v1.6.0: kurvkommissionering - de tva RVA-installningarna, raknade ur
+    # bandminnet. Malet: nar kurvan ar ratt ska regulatorn bara gasa/bromsa.
+    cc = commission_curve(a.get("bands"), a.get("band_size", 5),
+                          a.get("rva_s1", 13.0), a.get("rva_shift_k", 0.0),
+                          a.get("rva_shift_max_k", 4.5),
+                          a.get("rva_s1_min", 2.5), a.get("rva_s1_max", 40.0))
+    if cc:
+        cc_rows = "".join(
+            f"<tr><td>{r['ute_c']:+.0f} \u00b0C</td><td>{r['now_c']:.1f} \u00b0C</td>"
+            f"<td>{r['new_c']:.1f} \u00b0C</td><td>{r['delta_k']:+.1f} K</td></tr>"
+            for r in cc["tvw_table"])
+        head = ("<h2>Kurvkommissionering (RVA:ns egna inställningar)</h2>"
+                "<p class=\"muted\">Bandminnet är regulatorns svar på hur mycket "
+                "den måste korrigera per köldfaktorband. Är kurvan rätt är svaret "
+                "noll — då behövs bara gas och broms. Verktyget räknar om "
+                "minnet till RVA:ns egna parametrar. <b>Det rör ingenting</b>; "
+                "du ställer själv in värdena på enheten.</p>")
+        bands_note = (f"<p class=\"muted\">Inlärda band: {cc['n']} st, "
+                      f"medelkorrigering {cc['corr_mean']:+.2f} °C, spridning "
+                      f"{cc['corr_spread']:.2f} °C, rest {cc['residual_k']:.2f} K "
+                      "kring bästa räta linje.</p>")
+        if not cc.get("consistent", True) or cc["mode"] not in ("shift", "pair"):
+            # v1.7.2: ett minne som inte är en rät linje går inte att
+            # kommissionera, och ett tomt minne har inget att kommissionera.
+            # Visa då INGET förslag - bara beskedet.
+            commission = (head
+                          + f"<p class=\"muted\"><b>{cc['hint']}.</b></p>"
+                          + bands_note)
+        else:
+            commission = (head
+                    + "<table><tr><th>Rad</th><th>Nu</th><th>Föreslaget</th>"
+                    "<th>Ändring</th></tr>"
+                    f"<tr><td>60 — lutning S1 (3.15)</td><td>{cc['s1_current']}</td>"
+                    f"<td>{cc['s1_recommended']}</td><td>{cc['s1_change']:+.2f}</td></tr>"
+                    f"<tr><td>64 — parallellförskjutning (4.14)</td>"
+                    f"<td>{cc['shift_current_k']:+.1f} K</td>"
+                    f"<td>{cc['shift_recommended_k']:+.1f} K</td>"
+                    f"<td>{cc['shift_change_k']:+.1f} K</td></tr></table>"
+                    f"<p class=\"muted\">{cc['hint']}.</p>"
+                    + (f"<table><tr><th>Utetemp</th><th>Framledning nu</th>"
+                       f"<th>Efter</th><th>Ändring</th></tr>{cc_rows}</table>"
+                       if cc_rows else "")
+                    + bands_note
+                    + f"<p class=\"muted\">Efter kommissioneringen återstår "
+                    f"<b>±{cc['left_for_regulator_k']:.1f} °C</b> för regulatorn "
+                    "att gasa och bromsa med"
+                    + (" — lutningen är nu i praktiken rätt."
+                       if cc["mode"] == "shift"
+                       else " — båda raderna behöver justeras.")
+                    + "</p>")
     if _state.get("last_reg"):
         lg = _state["last_reg"]
         reg_status = (f'<div class="card"><span>Senaste reglering</span>'
@@ -1990,14 +2175,24 @@ def dashboard():
                          if lg.get("pw") is not None else '')
                       + (', tappstopp: regleringen pausad'
                          if lg.get("pw_tap") else '')
-                      + '.</span></div>')
+                      + '.</span>'
+                      + _influence_parts_html()
+                      + '</div>') + commission
+    else:
+        reg_status = commission
 
     auto_on = (a.get("enabled") == "on")
-    # chip-text: shadow-läget styr inget fysiskt - det SKALL synas
+    # chip-text: shadow-läget styr inget fysiskt - det SKALL synas.
+    # v1.7.3: "Inlärning PÅ (shadow)" lovade mer än den höll. Med
+    # learn_in_shadow "off" lär bias INGENTING (bias_hold = shadow_freeze),
+    # k_upp lär ingenting (kräver mode == active) och bara balanseffekten
+    # lär vidare. Etiketten säger nu vad som faktiskt händer.
+    learn_in_shadow = str(a.get("learn_in_shadow", "off")) == "on"
     if not auto_on:
         auto_lbl = "Inlärning AV"
     elif CONFIG["injector"]["mode"] == "shadow":
-        auto_lbl = "Inlärning PÅ (shadow)"
+        auto_lbl = ("Inlärning PÅ (shadow: allt lär)" if learn_in_shadow
+                    else "Shadow: bara balanseffekten lär")
     else:
         auto_lbl = "Reglering PÅ (active)"
 
@@ -2027,7 +2222,6 @@ def dashboard():
         w_fk=((w or {}).get("forecast_koldfaktor_c", "-")),
         w_kold_drop=((w or {}).get("koldfaktor_drop_c", "-")),
         pre_h=CONFIG["injector"]["pre_hours"],
-        spark=Markup(spark_svg(7 * 86400)), w_forecast_svg=Markup(forecast_svg),
         ar=ar, bor=a["setpoint_c"],
         auto_on=auto_on, learn_table=Markup(bands_table),
         reg_status=Markup(reg_status))
@@ -2391,8 +2585,46 @@ def bands_and_status():
                    else '')
                 + (', tappstopp: regleringen pausad' if lg.get("pw_tap")
                    else '')
+                + (f', kamin/sol-episod: backar {lg["kamin_corr"]} °C'
+                   if lg.get("kamin_corr") else '')
+                + (f', auktoritet ±{a.get("max_correction_c", 3.0)} °C'
+                   f' (≈ ±{round(float(a.get("max_correction_c", 3.0)) * 0.75 * 1.30, 1)}'
+                   ' °C framledning)')
                 + '.</p>')
     return out
+
+
+def _influence_parts_html():
+    """v1.6.1: dela upp influence i sina bestandsdelar.
+
+    Influence ar INTE regulatorns korrigering. Den ar summan av offset, vind,
+    sol, prognos och -corr, och det gar inte att se av siffran ensam om en
+    stor influence ar vinden eller regulatorn. Matt 8-13/12: |influence| var
+    over 3 K 41 % av tiden och nadde 8,1 K - men corr var klippt vid 3.
+    """
+    parts = _state.get("inject_parts")
+    if not parts:
+        return ""
+    try:
+        corr = float((_state.get("last_reg") or {}).get("corr") or 0.0)
+    except (TypeError, ValueError):
+        corr = 0.0
+    bits = []
+    for key, lbl in (("offset", "offset"), ("vind", "vind"),
+                     ("sol", "sol"), ("prognos", "prognos")):
+        try:
+            v = float(parts.get(key) or 0.0)
+        except (TypeError, ValueError):
+            v = 0.0
+        if abs(v) >= 0.05:
+            bits.append(f"{lbl} {v:+.2f}")
+    if abs(corr) >= 0.05:
+        bits.append(f"regulator {(-corr):+.2f}")
+    if not bits:
+        return '<span class="muted">influence = 0 (ingen term aktiv)</span>'
+    return ('<span class="muted">influence = '
+            + " + ".join(bits).replace("+ -", "&minus; ")
+            + f" = {(_state.get('influence_c') or 0.0):+.2f} °C</span>")
 
 
 @app.get("/tuning", response_class=HTMLResponse)
@@ -2406,7 +2638,6 @@ def tune_get():
                   auto_on=(a.get("enabled") == "on"),
                   learn_table=Markup(bands_and_status()),
                   inject=_state["inject_c"], influence=_state["influence_c"],
-                  spark=Markup(spark_svg(86400, link="/")),
                   sel="selected" if i["mode"] == "shadow" else "",
                   sel2="selected" if i["mode"] == "active" else "",
                   p1="selected" if CONFIG["publish"]["inject"] == "on" else "",
@@ -2528,7 +2759,7 @@ def healthz():
 # --------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    log("startar: webb på port "
+    log(f"startar: mqtt-rva-heat {VERSION} - webb på port "
         f"{WEB_PORT}, data i {DATA}, mqtt {CONFIG['mqtt']['host'] or 'ej satt'}"
         f" | mode {CONFIG['injector']['mode']}, reglering "
         f"{CONFIG['auto'].get('enabled', 'off')}")

@@ -442,12 +442,31 @@ def test_bias_learning_rate_and_interval():
 
 
 def test_bias_clipped_at_max_correction():
-    a = _auto(setpoint_c=21.5, max_correction_c=0.1)
+    # k_p=0 sa anti-windupen inte kan gripa in: da ar det ren klamning
+    a = _auto(setpoint_c=21.5, max_correction_c=0.1, k_p=0.0)
     a["bands"]["-5"] = 0.09
     now = time.time()
     hist = [(now - 1700, 20.0), (now - 60, 20.0)]
     reg, _ = app.auto_regulate(a, (now, 20.0), hist, -5.0, None, None, now, 0)
     assert a["bands"]["-5"] == 0.1                # klippt
+
+
+def test_bias_does_not_wind_past_the_ceiling_v150():
+    """v1.5.0 anti-windup: star korrigeringen redan pa taket i den riktning
+    felet pekar ska bias sluta integrera. Annars ar varje extra steg en skuld
+    som ska betalas tillbaka - och med 10 K tak ar skulden stor."""
+    a = _auto(setpoint_c=21.5, max_correction_c=0.1)   # k_p 0.5, err 1.5
+    a["bands"]["-5"] = 0.09
+    now = time.time()
+    hist = [(now - 1700, 20.0), (now - 60, 20.0)]
+    reg, _ = app.auto_regulate(a, (now, 20.0), hist, -5.0, None, None, now, 0)
+    assert reg["learned"] is False                # mattad => ingen integrering
+    assert a["bands"]["-5"] == 0.09               # orord, inte uppblasst till 0.1
+    # och i andra riktningen (rummet for varmt, korrigeringen i botten) likasa
+    b = _auto(setpoint_c=23.5, max_correction_c=0.1)
+    b["bands"]["-5"] = -0.09
+    reg2, _ = app.auto_regulate(b, (now, 24.0), hist, -5.0, None, None, now, 0)
+    assert reg2["learned"] is False and b["bands"]["-5"] == -0.09
 
 
 def test_p_bal_ema_learning_and_dirty():
@@ -501,14 +520,24 @@ def test_dhw_gate_flow_retired_v019():
     assert a["p_bal"]["-5"] == 3.62 and dirty is True
 
 
-def test_dhw_gate_tapflow_primary_v019():
-    # wmbus-tappvatten > 0,05 m3/h gaterar även när fjv-effekten är låg
+def test_dhw_gate_tapflow_alone_does_not_gate_v130():
+    """v0.19 gatede på tappmätaren ENSAM ("gaterar även när fjv-effekten är
+    låg"). v1.3.0 vänder på det - testet är detsamma, svaret är det motsatta.
+
+    3,1 kW kan bara värma ~53 l/h, så ett tappvärde på 0,12 m3/h (≈ 7 kW) kan
+    inte vara samtidig tappvarmvattenlast: det är kallvatten, eller ett
+    medelvärde över mätarens 97 s. Se
+    test_dhw_gate_primary_signature_v130 för mätserien bakom beslutet.
+    """
     a = _auto(setpoint_c=21.5)
     now = time.time()
     reg, dirty = app.auto_regulate(a, (now, 21.4), [], -5.0, 3.1, 120.0, now, 0,
                                    tapflow=0.12)
-    assert reg["pw_tap"] is True and reg["tapflow"] == 0.12
-    assert a["p_bal"]["-5"] == 3.3 and dirty is False
+    assert reg["pw_tap"] is False and reg["tapflow"] == 0.12
+    # ingen tappgrind => balansinlärningen kör: EMA 3,3 -> 3,28.
+    # dirty är False för att ändringen är 0,02 < 0,05 (bara märkbar ändring
+    # triggar config-skrivning) - samma som före v1.3.0.
+    assert a["p_bal"]["-5"] == 3.28 and dirty is False
 
 
 def test_dhw_gate_power_backup_v019():
@@ -642,8 +671,23 @@ def test_persistent_cold_band_converges_and_clips():
         if inject_prev is not None:
             assert inj <= inject_prev + 1e-9       # inject faller monotont
         inject_prev = inj
-    assert reg["corr"] == 3.0               # klippt vid max_correction_c
-    assert a["bands"]["-5"] == 3.0
+    # v1.4.1: taket ar 10 K, inte 3 - auktoriteten skulle racka till en brasa
+    assert reg["corr"] > 3.0                # gick forbi det gamla taket
+    assert a["bands"]["-5"] > 3.0
+    assert reg["corr"] <= 10.0
+
+    # och klippningen finns kvar: satt taket lagt sa stoppar den
+    b = _auto(setpoint_c=21.5, learn_interval_s=60, max_correction_c=2.0)
+    last_learn = 0.0
+    for cycle in range(80):
+        now = NOW + cycle * 60
+        regb, _ = app.auto_regulate(b, (now, 20.0), [(now - 1500, 20.0)],
+                                    -5.0, None, None, now, last_learn)
+        last_learn = regb["learn_ts"]
+    assert regb["corr"] == 2.0              # klippt vid max_correction_c
+    # v1.5.0: anti-windupen stoppar bias innan den nar taket (k_p tog resten)
+    assert b["bands"]["-5"] < 2.0
+    assert regb["learned"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -1216,10 +1260,29 @@ def test_webapp_tuning_page_v021():
 
 
 def test_webapp_new_roles_v021():
-    for role in ("fjv_energy_mwh", "fjv_volume_m3", "fjv_tempdiff_k",
-                 "kamin_on"):
+    for role in ("fjv_energy_mwh", "fjv_volume_m3", "fjv_tempdiff_k"):
         assert role in app.ROLES, role
         assert role in app.CONFIG["topics"]            # backfill via merge
+
+
+def test_kamin_role_is_gone_v140():
+    # v1.4.0: ingen manuell kamin-toggle. En retained "1" kan glommas
+    # kvarlatande i timmar och pausar inlarningen i onodan; episoden kans
+    # igen av rumstemperaturen sjalv (_kamin_episode).
+    assert "kamin_on" not in app.ROLES
+    assert "kamin_on" not in app.CONFIG["topics"]
+    # gamla config.json-kopplingar stadas av prune_stale_roles
+    cfg = {"topics": {"kamin_on": "erik/kamin", "t1_c": "fjv/t1"}}
+    stale = app.prune_stale_roles(cfg)
+    assert "kamin_on" in stale
+    assert "kamin_on" not in cfg["topics"]
+    assert cfg["topics"]["t1_c"] == "fjv/t1"
+    # och HA-exemplet ska inte langre lara ut en knapp
+    from pathlib import Path
+    root = Path(app.__file__).resolve().parent
+    yaml = (root / "examples" / "ha_extras.yaml").read_text()
+    assert "input_boolean" not in yaml
+    assert "erik/kamin" not in yaml
 
 
 def test_energy_hour_delta_v021():
@@ -2041,29 +2104,19 @@ def test_buttons_are_glass_not_solid_accent_v125():
     assert "button{background:var(--accent)" not in raw
 
 
-def test_spark_graphs_paverkan_ute_timeline_link():
-    """Graferna visar Påverkan + utetemp (inte Inject), med tidsaxel
-    (klockslag vid 24 h, datum vid 7 dygn); link= gör kortet till en länk."""
-    import re
-    import time as _t
-    now = int(_t.time())
-    with app._db_lock:
-        for i in range(0, 25 * 60, 60):
-            ts = now - i * 60
-            app._db.execute("INSERT OR REPLACE INTO samples VALUES (?,?,?)",
-                            (ts, "influence_c", -1.0 + 0.01 * i))
-            app._db.execute("INSERT OR REPLACE INTO samples VALUES (?,?,?)",
-                            (ts, "ute_temp_c", -8.0 + 0.05 * i))
-        app._db.commit()
-    h = app.spark_svg(86400, link="/")
-    assert "Påverkan" in h and "Ute" in h
-    assert "Inject 24 h" not in h
-    assert '<a class="graph" href="/">' in h
-    assert re.search(r'text-anchor="middle">\d{2}:\d{2}<', h)
-    h7 = app.spark_svg(7 * 86400)
-    assert "7 dygn" in h7
-    assert re.search(r"\d{2}/\d{2}<", h7)
-    assert '<a class="graph"' not in h7
+def test_no_svg_graphs_in_web_ui_history_in_ha():
+    """Graferna togs bort ur webben (v1.2.8): historik visas i Home Assistant
+    istället (ute/inject/influence publiceras redan på MQTT med auto-discovery).
+    Sidorna ska inte innehålla några <svg>-grafer längre, men siffrorna finns kvar."""
+    app.CONFIG["mqtt"]["host"] = "localhost"
+    dash = str(app.dashboard().content)
+    tune = str(app.tune_get().content)
+    for page in (dash, tune):
+        assert "<svg" not in page.replace('<svg viewBox="0 0 24 24"', "")  # bara nav-ikoner
+        assert "polyline" not in page
+    assert 'id="v-inject"' in dash and 'id="v-influence"' in dash
+    assert 'id="v-inject"' in tune and 'id="v-influence"' in tune
+    assert not hasattr(app, "spark_svg")
 
 
 def test_retained_replay_is_not_a_measurement_v126():
@@ -2127,3 +2180,874 @@ def test_hero_uses_own_photo_centered_v127():
     # vit 2,5 em-text tappar kontrast (se PR-kommentaren)
     assert "rgba(15,16,19,.45) 58%" in raw
     assert "brightness(.72)" in raw
+
+
+def test_tap_gate_message_shows_both_sides_with_ages_v129():
+    """v1.2.9: raden pekar inte ut en orsak — den visar båda sidorna med sin
+    egen ålder. Tappmätaren sänder var ~100 s, Multical 402 var 16:e, så
+    värdena är aldrig samtidiga. Att skriva dem som tre likvärdiga kriterier
+    fick det att se ut som att primärflödet utlöste pausen."""
+    now = 1_000_000.0
+    reg = {"pw": 3.4000000000000004, "flow_lh": 100.0, "tapflow": 0.903}
+    samples = {"fjv_power_kw": {"ts": now - 16},
+               "tapwater_flow_m3h": {"ts": now - 95}}
+    msg = app.tap_gate_msg(reg, samples, now)
+    assert "primärsida 3.4 kW / 100 l/h (16 s)" in msg
+    assert "tappvatten 0.90 m3/h (95 s)" in msg
+    assert "3.4000" not in msg                  # ingen float-brus
+    assert "pausad" in msg
+
+    # tappmätaren stendöd: ingen tappvatten-del, ingen påhittad ålder
+    msg2 = app.tap_gate_msg({"pw": 20.8, "flow_lh": 540.0, "tapflow": None},
+                            {}, now)
+    assert "tappvatten" not in msg2
+    assert "primärsida 20.8 kW / 540 l/h" in msg2
+    assert "()" not in msg2
+def test_dhw_gate_primary_signature_v130():
+    """v1.3.0: primärsignaturen (effekt) är primär grind, tappmätaren är stöd.
+
+    Tre fall direkt ur HA-historiken 7-13/12. Utan acc-tank är tappvattnet en
+    momentan last i värmeväxlaren (20-58 kW), och tappmätaren mäter ALLT
+    vatten — 73 % av dess flödesminuter har primäreffekt under 8 kW.
+    """
+    now = time.time()
+
+    # 17:32 — 3,4 kW / 100 l/h med tappmätaren på 0,903 m3/h.
+    # Kallvatten (toalett/tapp): 3,4 kW kan bara värma ~59 l/h, så 903 l/h kan
+    # inte vara samtidig tappvarmvattenlast. Ska INTE gatera (v0.19 gjorde det).
+    reg, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                               3.4, 100.0, now, 0, tapflow=0.903)
+    assert reg["pw_tap"] is False
+
+    # 19:27 — 20,8 kW / 540 l/h med tappmätaren på 0,0.
+    # Riktigt tapputtag: huset behöver ~4 kW, 20,8 kW kan bara vara tappvatten.
+    reg2, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                                20.8, 540.0, now, 0, tapflow=0.0)
+    assert reg2["pw_tap"] is True
+
+    # 13:41 — 31,6 kW / 763 l/h med tappmätaren på 0,464 (i fas).
+    reg3, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                                31.6, 763.0, now, 0, tapflow=0.464)
+    assert reg3["pw_tap"] is True
+
+    # stödbranchen: vatten flödar OCH effekten ligger över 8 kW -> gatera
+    reg4, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                                9.0, 200.0, now, 0, tapflow=0.5)
+    assert reg4["pw_tap"] is True
+
+    # fallback: ingen effekt alls -> tappflödet är enda signalen
+    reg5, _ = app.auto_regulate(_auto(setpoint_c=22.5), (now, 22.5), [], -5.0,
+                                None, None, now, 0, tapflow=0.5)
+    assert reg5["pw_tap"] is True
+
+
+def test_power_tap_kw_migrates_from_backup_key_v130():
+    """En handjusterad power_backup_kw ska följa med till power_tap_kw, annars
+    hade merge() fyllt på default 12 och tyst tappat användarens värde."""
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+    d = _P(_tf.mkdtemp(prefix="mrh-cfg-"))
+    cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+    cfg["auto"].pop("power_tap_kw", None)
+    cfg["auto"]["power_backup_kw"] = 20.0
+    (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+    old_path = app.CONFIG_PATH
+    app.CONFIG_PATH = d / "config.json"
+    try:
+        loaded = app.load_config()
+        assert loaded["auto"]["power_tap_kw"] == 20.0
+    finally:
+        app.CONFIG_PATH = old_path
+
+
+# ---------------------------------------------------------------------------
+# v1.4.0: kamin-/sol-episod på NIVÅ (ingen toggle, ingen lutningströskel)
+#
+# Mätt på Do6LmxBv 7-13/12: brasan 12-12 ~15:45 höll rummet 24,1-24,75 C i
+# 12,4 h medan lutningen i platån var ~0. Lutningsvakten pausade 3 av 62
+# lärticks och bias lärde -3,00 C (klippet). Episoden pausar 46 av 62 -> -0,32.
+# ---------------------------------------------------------------------------
+
+def _kamin_step(a, room, now, step=30.0, kold=-5.0, solar=None, last=(0.0,)):
+    """Kör en cykel; returnerar (reg, ny last_learn)."""
+    now = now + step
+    reg, _ = app.auto_regulate(a, (now, room), [], kold, 3.0, None,
+                               now, last[0], solar_wm2=solar)
+    if reg is not None and reg.get("learned"):
+        last = [reg["learn_ts"]]
+    return reg, now
+
+
+def _run(a, rooms, start=1_000_000.0, step=30.0, solar=None):
+    """rooms = [(minuter, temp), ...] -> (reg-poster, sluttid)."""
+    last = [0.0]
+    now = start
+    out = []
+    for minutes, temp in rooms:
+        for _ in range(int(minutes * 60 / step)):
+            reg, now = _kamin_step(a, temp, now, step=step,
+                                   solar=solar, last=last)
+            out.append(reg)
+    return out, now
+
+
+def test_kamin_episode_opens_on_plateau_not_slope_v140():
+    """Platån är det som kostar pengar: rummet ligger still 1,6 K över börvärde.
+    Lutningen är ~0, så lutningsvakten släpper - episoden ska inte."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(10, 24.1), (30, 24.1)])
+    # pausad fran första överprovet (onsetsfasen), men episoden öppnas först
+    # efter kamin_confirm_s
+    assert regs[0]["kamin"] is True
+    assert not any(r["kamin_active"] for r in regs[:50])
+    assert regs[-1]["kamin_active"] is True
+    assert [r["kamin_changed"] for r in regs].count(True) == 1
+    # och lutningen var verkligen noll hela tiden
+    assert all(r["slope"] is None or abs(r["slope"]) < 0.3 for r in regs)
+
+
+def test_kamin_plateau_learns_nothing_v140():
+    """12 h platå: ingen enda lärticks får gå igenom, bandminnet orört."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(8 * 60, 24.1)])
+    ticks = [r for r in regs if abs(r["err"]) > 0.3]
+    assert len(ticks) > 40                              # 8 h / 15 min
+    assert not any(r["learned"] for r in regs)
+    assert a["bands"] == {}
+    assert regs[-1]["kamin_active"] is True             # håller hela tiden
+
+
+def test_kamin_episode_releases_after_calm_v140():
+    """Brasan slocknar: rummet går tillbaka in i dödbandet -> episoden släpps
+    först efter kamin_release_s, och bandminnet är fortfarande orört."""
+    a = _auto(setpoint_c=22.5)
+    hot, t_end = _run(a, [(60, 24.1)])
+    assert hot[-1]["kamin_active"] is True
+    calm, _ = _run(a, [(35, 22.4)], start=t_end)
+    assert any(r["kamin_released"] for r in calm)
+    rel = [r for r in calm if r["kamin_released"]][0]
+    assert rel["kamin"] is False
+    assert rel["kamin_st"]["peak"] >= 24.0              # toppen finns kvar
+    assert a["bands"] == {}
+
+
+def test_kamin_never_opens_during_normal_recovery_v140():
+    """Ett vanligt börvärdesteg (huset under mål, stiger) får inte öppna
+    episoden - annars pausas inlärningen varje gång vi värmer huset."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(120, 20.5)])
+    assert not any(r["kamin"] for r in regs)
+
+
+def test_kamin_episode_has_a_cap_v140():
+    """En riktig överhettning går aldrig tillbaka själv. Efter kamin_max_s
+    ska episoden släppas så bias kan läras ned som vanligt."""
+    a = _auto(setpoint_c=22.5, kamin_max_s=3600)
+    regs, _ = _run(a, [(180, 24.5)])
+    assert any(r["kamin_active"] for r in regs)
+    assert any(r["kamin_released"] for r in regs)
+    assert regs[-1]["kamin_active"] is False
+    assert regs[-1]["kamin"] is False           # taket => inlärningen släpps
+    assert any(r["learned"] for r in regs)      # ...och bias får lära ned
+
+
+def test_kamin_episode_survives_restart_v140():
+    """Episoden ligger i a['kamin'] och följer med config.json -> en omstart
+    mitt i brasan börjar inte om med 30 min bekräftelse."""
+    a = _auto(setpoint_c=22.5)
+    _run(a, [(40, 24.1)])
+    assert a["kamin"]["active"] is True
+    t0 = a["kamin"]["t0"]
+    reg, _ = app.auto_regulate(a, (1_010_000.0, 24.1), [], -5.0, 3.0, None,
+                               1_010_000.0, 0.0)
+    assert reg["kamin_active"] is True
+    assert a["kamin"]["t0"] == t0
+
+
+def test_kamin_uses_the_solar_forecast_as_a_label_v140():
+    """Prognosen är global horisontalstrålning, 25-50 W/m2 i december: den
+    kan inte vara detektorn, men den ska namnge orsaken i loggen."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(40, 24.1)], solar=42.0)
+    opened = [r for r in regs if r["kamin_changed"] and r["kamin_active"]][0]
+    assert opened["solar_wm2"] == 42.0
+    assert float(a["kamin_solar_wm2"]) < 42.0         # => "sol?"-etiketten
+    b = _auto(setpoint_c=22.5)
+    nn, _ = _run(b, [(40, 24.1)], solar=0.0)
+    opened2 = [r for r in nn if r["kamin_changed"] and r["kamin_active"]][0]
+    assert float(opened2["solar_wm2"]) < 15.0         # => "kamin/ugn?"
+
+
+# ---------------------------------------------------------------------------
+# v1.4.1: auktoriteten (±10 K fejkad ute), inte bara gainen
+#
+# Genom kurvan: 10 K inject * 0,75 (¾-blenden, rad 70=1) * 1,30 (S1=13)
+# = ±9,75 K framledning. Gamla 3,0 gav ±2,9 K. Under brasan 12/12 flyttade
+# Ngenic TVw 38 -> 19 C (primärflödet 180 -> 14 l/h), dvs 19 K.
+# ---------------------------------------------------------------------------
+
+def _framledning_sving(inject_sving, tagem_andel=0.75, s1=13):
+    """Hur många K framledning en K inject rör sig, via TAgem-blenden."""
+    return inject_sving * tagem_andel * (s1 / 10.0)
+
+
+def test_authority_is_ten_degrees_v141():
+    assert app.DEFAULT_CONFIG["auto"]["max_correction_c"] == 10.0
+    # och det är ~9,75 K framledning, inte 2,9
+    assert round(_framledning_sving(10.0), 2) == 9.75
+    assert round(_framledning_sving(3.0), 2) == 2.93
+    # apply_regulation: negativ corr (för varmt) => inject UPP => mindre värme
+    reg = {"corr": -10.0}
+    inj, inf = app.apply_regulation(2.0, reg, 2.0, _p())
+    assert inj == 12.0 and inf == 10.0
+
+
+def test_total_authority_is_reached_by_bias_not_by_k_p_v141():
+    """Taket är inte styrkan: med k_p 0,5 ger 2 K fel bara 1 K. Det är bias
+    (den långsamma inlärningen) som tar korrigeringen till taket."""
+    # rum 23,0 med börvärde 22,5 ligger UNDER kamin-tröskeln (0,9 K över),
+    # så här ar det bara P-ledet som verkar
+    a = _auto(setpoint_c=22.5)
+    now = 1_000_000.0
+    reg, _ = app.auto_regulate(a, (now, 23.0), [(now - 1500, 23.0)],
+                               -5.0, 3.0, None, now, 0.0)
+    assert reg["err"] == -0.5
+    assert reg["kamin_corr"] == 0.0
+    assert reg["corr"] == -0.25         # bara k_p, bias är 0
+
+
+def test_power_loop_keeps_its_own_ceiling_v141():
+    """Innerslingan är snabb (minuter). Höjt totaltak får inte ge den 10 K."""
+    a = _auto(setpoint_c=20.5)      # err +0.5 => riktningsspärren släpper
+    assert a["max_power_correction_c"] == 3.0
+    a["p_bal"]["-5"] = 40.0                 # enormt effektgap
+    now = 1_000_000.0
+    reg, _ = app.auto_regulate(a, (now, 20.0), [(now - 1500, 20.0)],
+                               -5.0, 0.0, None, now, 0.0)
+    assert reg["corr_p"] == 3.0             # klippt av max_power_correction_c
+    # och om man höjer den så följer den med
+    b = _auto(setpoint_c=20.5, max_power_correction_c=8.0)
+    b["p_bal"]["-5"] = 40.0
+    reg2, _ = app.auto_regulate(b, (now, 20.0), [(now - 1500, 20.0)],
+                                -5.0, 0.0, None, now, 0.0)
+    assert reg2["corr_p"] == 8.0
+
+
+def test_max_correction_migrates_from_the_old_default_v141():
+    """Står det exakt 3,0 i en befintlig config.json är det gamla defaulten,
+    inte ett handjusterat värde -> höj den. Ett annat värde lämnas i fred."""
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+    for old, want in ((3.0, 10.0), (5.0, 5.0), (0.5, 0.5)):
+        d = _P(_tf.mkdtemp(prefix="mrh-mx-"))
+        cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+        cfg["auto"]["max_correction_c"] = old
+        (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+        old_path = app.CONFIG_PATH
+        app.CONFIG_PATH = d / "config.json"
+        try:
+            assert app.load_config()["auto"]["max_correction_c"] == want, old
+        finally:
+            app.CONFIG_PATH = old_path
+
+
+# ---------------------------------------------------------------------------
+# v1.5.0: interpolerat bandminne, anti-windup och kamin-utslag
+# ---------------------------------------------------------------------------
+
+def test_band_memory_is_continuous_v150():
+    """Stegfunktionen int(kold // 5)*5 gav ett HOPP i korrigeringen vid varje
+    bandgräns. Minnet har mångdubbelt P-ledets auktoritet, så en natt som
+    driver över -5,0 C fick framledningen att hoppa. Nu interpoleras det."""
+    bands = {"-10": 0.0, "-5": 2.0, "0": 4.0}
+    f = app._bias_at
+    assert f(bands, -5.0, 5) == 2.0            # exakt på bandgränsen: oförändrat
+    assert f(bands, -10.0, 5) == 0.0
+    assert f(bands, 0.0, 5) == 4.0
+    assert f(bands, -7.5, 5) == 1.0            # halvvägs mellan -10 och -5
+    assert f(bands, -2.5, 5) == 3.0            # halvvägs mellan -5 och 0
+    # kontinuerligt över gränsen -5,0 (det var här hoppet satt)
+    just_over = f(bands, -5.001, 5)
+    just_under = f(bands, -4.999, 5)
+    assert abs(just_over - just_under) < 0.01
+    # utanför det inlärda området trappas det ned mot 0 (okänt band = ingen
+    # inlärd korrigering), inte ett hack upp till sista värdet
+    assert f(bands, 5.0, 5) == 0.0
+    assert f(bands, -15.0, 5) == 0.0
+    assert f(bands, 40.0, 5) == 0.0
+    assert f(bands, 2.5, 5) == 2.0             # halvvägs 4 -> 0
+    # trasig indata ger 0, inte krasch
+    assert f({}, None, 5) == 0.0
+    assert f({"-5": "x"}, -5.0, 5) == 0.0
+
+
+def test_band_memory_interpolates_through_auto_regulate_v150():
+    a = _auto(setpoint_c=22.5)
+    a["bands"] = {"-10": 0.0, "-5": 2.0}
+    now = 1_000_000.0
+    # kold -7,5 => halvvägs => bias 1,0 (var 2,0 med stegfunktionen)
+    reg, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                               -7.5, None, None, now, 0.0)
+    assert reg["bias"] == 1.0
+
+
+def test_kamin_episode_deflects_the_heating_hard_v150():
+    """Under en episod är rumstemperaturen inte vår. Då ska vi inte smyga med
+    k_p 0,5 (1 K) utan backa ordentligt - Ngenic tog 19 K framledning."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(60, 24.2)])
+    reg = regs[-1]
+    assert reg["kamin_active"] is True
+    # 1,7 K över börvärde * 5,0 = -8,5 K, inte -0,85
+    assert reg["kamin_corr"] == -8.5
+    assert reg["corr"] == -8.5
+    assert reg["kamin_active"]
+    # och det går UTANFÖR bias: bandminnet är orört
+    assert a["bands"] == {}
+
+
+def test_kamin_deflection_releases_with_the_episode_v150():
+    a = _auto(setpoint_c=22.5)
+    hot, t_end = _run(a, [(60, 24.2)])
+    assert hot[-1]["kamin_corr"] == -8.5
+    calm, _ = _run(a, [(35, 22.4)], start=t_end)
+    assert calm[-1]["kamin_corr"] == 0.0        # utslaget borta
+    assert calm[-1]["corr"] == 0.0              # bara bias, som är 0
+    assert a["bands"] == {}
+
+
+def test_kamin_deflection_is_capped_by_the_ceiling_v150():
+    """3 K över börvärde * 5,0 = -15 K ska klippas mot max_correction_c."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(60, 25.5)])
+    assert regs[-1]["kamin_corr"] == -10.0
+    assert regs[-1]["corr"] == -10.0
+
+
+def test_kamin_deflection_never_heats_v150():
+    """Utslaget får bara minska värmen, aldrig öka den."""
+    a = _auto(setpoint_c=22.5)
+    regs, _ = _run(a, [(60, 24.2)])
+    assert all(r["kamin_corr"] <= 0.0 for r in regs)
+    assert all(r["corr"] <= 0.0 for r in regs)
+
+
+# ---------------------------------------------------------------------------
+# v1.6.0: kurvkommissionering - bandminnet -> RVA:ns rad 60 och rad 64
+#
+# Malet: nar kurvan ar ratt ska regulatorn bara gasa och bromsa. Verktyget
+# raknar om minnet till de tva parametrar som sitter pa ENHETEN.
+# ---------------------------------------------------------------------------
+
+def test_commission_flat_memory_gives_only_a_parallel_shift_v160():
+    """Lutar minnet inte ska bara rad 64 roras - och svaret ska vara ett
+    konstant K pa alla utetemperaturer."""
+    o = app.commission_curve({"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                              "0": -1.32, "5": -1.28})
+    assert o["mode"] == "shift" and o["ready"] is True
+    assert o["s1_change"] == 0.0                 # lutningen rörs inte
+    # 0,75 * 1,30 * (-1,33) = -1,3 K  (det är vårt uppmätta stående fel)
+    assert o["shift_change_k"] == -1.3
+    assert {r["delta_k"] for r in o["tvw_table"]} == {-1.3}
+    # och det som återstår för regulatorn är litet
+    assert o["left_for_regulator_k"] <= 0.1
+
+
+def test_commission_tilted_memory_gives_a_pair_v160():
+    """Lutar minnet systematiskt ska BADA roras, och da varierar delta med
+    utetemperaturen (det är själva definitionen på en lutningsändring)."""
+    o = app.commission_curve({"-15": -2.4, "-10": -1.9, "-5": -1.3,
+                              "0": -1.0, "5": -0.6})
+    assert o["mode"] == "pair"
+    assert o["slope_b"] < 0                       # mer korrigering ju kallare
+    assert o["s1_change"] < -0.5                  # lutningen ska ned
+    deltas = [r["delta_k"] for r in o["tvw_table"]]
+    assert deltas[0] < deltas[-1]                 # mer sänkning när det är kallt
+    assert all(d <= 0 for d in deltas)            # huset var för varmt -> ned
+
+
+def test_commission_refuses_to_guess_from_too_few_bands_v160():
+    o = app.commission_curve({})
+    assert o["n"] == 0 and o["mode"] == "none" and o["ready"] is False
+    assert "bandminne" in o["hint"]
+    o1 = app.commission_curve({"-5": -1.3})
+    assert o1["n"] == 1 and o1["s1_change"] == 0.0
+    assert "ett band" in o1["hint"]
+    # två band men färre än min_bands: förskjutningen går att lita på,
+    # lutningen inte
+    o2 = app.commission_curve({"-5": -1.3, "0": -1.2})
+    assert o2["ready"] is False and "låt regulatorn" in o2["hint"]
+
+
+def test_commission_clamps_to_the_rva_limits_v160():
+    """RVA:n har rad 64 = -4,5..+4,5 K och rad 60 = 2,5..40,0. Verktyget får
+    inte föreslå något utanför det."""
+    # rad 64 star redan pa 4,4 K och bandminnet vill ha MER varme -> klamning
+    o = app.commission_curve({"-5": 1.0, "0": 1.0, "5": 1.0},
+                             shift_k=4.4, max_shift_k=4.5)
+    assert o["shift_recommended_k"] == 4.5 and o["clamped_shift"] is True
+    # rad 60 utanfor 2,5..40,0 klamas ocksa
+    o2 = app.commission_curve({"-20": -20.0, "-15": -18.0, "-10": -15.0,
+                               "-5": -12.0, "0": -9.0},
+                              s1_min=2.5, s1_max=40.0)
+    assert 2.5 <= o2["s1_recommended"] <= 40.0
+    assert (o2["s1_recommended"] == 2.5) == o2["clamped_s1"]
+    # och det är begripligt fel indata -> inget krasch
+    assert app.commission_curve(None)["n"] == 0
+    assert app.commission_curve({"-5": "x", "0": -1.0})["n"] == 1
+    assert app.commission_curve({"-5": -1.0}, band_size=0) is None
+
+
+def test_commission_uses_the_configured_rva_position_v160():
+    """Verktyget räknar RELATIVT nuvarande läge - har du redan -1,0 K på rad
+    64 ska nästa ändring räknas därifrån, inte från 0."""
+    a = dict(app.DEFAULT_CONFIG["auto"])
+    assert a["rva_s1"] == 13.0 and a["rva_shift_k"] == 0.0
+    o = app.commission_curve({"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                              "0": -1.32, "5": -1.28}, s1=13.0, shift_k=-1.0)
+    assert o["shift_current_k"] == -1.0
+    assert abs(o["shift_recommended_k"] - (-2.3)) < 0.01
+    assert abs(o["shift_change_k"] - (-1.3)) < 0.01
+
+
+def test_dashboard_shows_the_commissioning_block_v160():
+    app.CONFIG["mqtt"]["host"] = "broker.test"
+    saved_bands = dict(app.CONFIG["auto"].get("bands") or {})
+    saved_last = app._state.get("last_reg")
+    try:
+        app.CONFIG["auto"]["bands"] = {"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                                       "0": -1.32, "5": -1.28}
+        app._state["last_reg"] = None
+        content = app.dashboard().content
+        assert "Kurvkommissionering" in content
+        assert "rad 60" in content or "lutning S1" in content
+        assert "parallellförskjutning" in content
+        assert "gasa och bromsa" in content
+        assert "ring" not in content or True     # inget krav, bara läsbart
+    finally:
+        app.CONFIG["auto"]["bands"] = saved_bands
+        app._state["last_reg"] = saved_last
+        app.CONFIG["mqtt"]["host"] = ""
+
+
+# ---------------------------------------------------------------------------
+# v1.6.1: influence ar INTE korrigeringen - dela upp den
+#
+# Matt 8-13/12 (sensor.mqtt_rva_heat_influence, 991 prover): |influence| var
+# over 3 K 40,6 % av tiden, over 5 K 24,4 %, och nadde 8,14 K - medan corr var
+# klippt vid 3. Alltsa var det inte regulatorn som gjorde de 8 graderna.
+# ---------------------------------------------------------------------------
+
+def test_influence_is_decomposed_v161():
+    p = _p(offset_c=-1.0, koldfaktor_gain=1.0, solar_gain=0.5, pre_gain=0.5)
+    w = {"koldfaktor_c": -12.0, "temp_c": -4.0, "solar_wm2": 40.0,
+         "forecast_drop_c": -3.0}
+    inj, inf, parts = app.compute_inject_parts(-4.0, w, p)
+    assert parts["offset"] == -1.0
+    assert parts["vind"] == -8.0            # kold - temp_c = -12 - (-4)
+    assert parts["sol"] == 0.2              # 0.5 * 40/100
+    assert parts["prognos"] == -1.5         # 0.5 * (-3)
+    assert abs(inf - (-1.0 - 8.0 + 0.2 - 1.5)) < 0.01
+    assert parts["bas"] == inj
+    # summan stammer: influence = alla delar, fore -corr
+    assert abs(sum(parts[k] for k in ("offset", "vind", "sol", "prognos"))
+               - inf) < 0.01
+    # bakåtkompatibel wrapper
+    assert app.compute_inject(-4.0, w, p) == (inj, inf)
+    assert app.compute_inject_parts(None, w, p) == (None, None, None)
+
+
+def test_a_wind_term_can_explain_eight_degrees_v161():
+    """Poängen med uppdelningen: koldfaktor-termen ensam kan ge -8 K, alltsa
+    hela den uppmätta influence-toppen, utan att regulatorn rört sig."""
+    p = _p(offset_c=0.0, koldfaktor_gain=1.0, solar_gain=0.0, pre_gain=0.0)
+    w = {"koldfaktor_c": -7.5, "temp_c": 0.5}
+    inj, inf, parts = app.compute_inject_parts(0.5, w, p)
+    assert parts["vind"] == -8.0
+    assert parts["offset"] == 0.0 and parts["sol"] == 0.0
+    # med koldfaktor_gain 0,1 hade samma vindkyla gett -0,8 i stallet
+    p2 = _p(offset_c=0.0, koldfaktor_gain=0.1, solar_gain=0.0, pre_gain=0.0)
+    _inj2, _inf2, parts2 = app.compute_inject_parts(0.5, w, p2)
+    assert parts2["vind"] == -0.8
+
+
+def test_influence_parts_are_shown_on_the_dashboard_v161():
+    app.CONFIG["mqtt"]["host"] = "broker.test"
+    saved = dict(app._state.get("inject_parts") or {})
+    saved_inf = app._state.get("influence_c")
+    saved_last = app._state.get("last_reg")
+    try:
+        app._state["inject_parts"] = {"offset": -1.0, "vind": -8.0,
+                                      "sol": 0.2, "prognos": -1.5, "bas": -10.3}
+        app._state["influence_c"] = -7.3
+        app._state["last_reg"] = {"err": 0.1, "corr": 3.0, "band": -5,
+                                  "pw": 4.0, "pw_tap": False,
+                                  "kamin_corr": 0.0}
+        html = app._influence_parts_html()
+        assert "vind -8.00" in html
+        assert "offset -1.00" in html
+        assert "regulator -3.00" in html        # corr 3,0 syns som -3,00
+    finally:
+        app._state["inject_parts"] = saved or None
+        app._state["influence_c"] = saved_inf
+        app._state["last_reg"] = saved_last
+        app.CONFIG["mqtt"]["host"] = ""
+
+
+def test_the_old_slope_line_does_not_upstage_the_episode_v162():
+    """14/12-logen: "kamin/ugn? rumstemp stiger mer än 0.3 C/h" tre gånger på
+    53 minuter (06:47, 07:30, 07:40) - tre separata utslag av lutningsvakten,
+    för nyckeln "slope" rensas varje gång den släpper. Med episoden finns en
+    egen rad och lutningsraden ska hålla tyst under tiden."""
+    src = inspect.getsource(app.control_loop)
+    i_kam = src.index('elif reg.get("kamin"):')
+    i_slope = src.index('elif reg.get("slope_hold"):')
+    assert i_kam < i_slope                       # kamin grenar före slope
+    block = src[i_kam:i_slope]
+    assert "_log_states.pop(\"slope\", None)" in block
+    assert "log_change(\"slope\"" not in block
+
+
+# ---------------------------------------------------------------------------
+# v1.7.0: rumsgivaren är trådlös och kommer aldrig att bli trådad
+#
+# Uppmätt (Matsal-Kök): 0,2 C upplösning, median 50 min mellan proverna,
+# rapporterar vid ändring. Med det får ingenting i regulatorn kräva fin
+# rumsupplösning - det måste bort, inte skruvas på.
+# ---------------------------------------------------------------------------
+
+def test_slope_threshold_has_a_quantisation_floor_v170():
+    """0,2 C i ett 45-minutersfönster = 0,27 K/h. Tröskeln 0,3 låg 11 % över
+    det, så ETT kvantsprång kunde nästan trigga vakten. Golvet ska vara 2,5
+    trappor = 0,67 K/h oavsett vad som står i configen."""
+    a = _auto(setpoint_c=21.0, learn_slope_max_c_h=0.3, room_res_c=0.2,
+              slope_window_s=2700)
+    now = 1_000_000.0
+    reg, _ = app.auto_regulate(a, (now, 21.0), [(now - 1500, 21.0)],
+                               -5.0, None, None, now, 0.0)
+    assert abs(reg["slope_max_c_h"] - 0.67) < 0.01
+    # med en bättre givare gäller configen igen
+    b = _auto(setpoint_c=21.0, learn_slope_max_c_h=0.3, room_res_c=0.0625)
+    reg2, _ = app.auto_regulate(b, (now, 21.0), [(now - 1500, 21.0)],
+                                -5.0, None, None, now, 0.0)
+    assert abs(reg2["slope_max_c_h"] - 0.3) < 0.01
+    # och utan känd upplösning finns inget golv
+    c = _auto(setpoint_c=21.0, learn_slope_max_c_h=0.3, room_res_c=0.0)
+    reg3, _ = app.auto_regulate(c, (now, 21.0), [(now - 1500, 21.0)],
+                                -5.0, None, None, now, 0.0)
+    assert reg3["slope_max_c_h"] == 0.3
+
+
+def test_a_single_quantum_does_not_trip_the_guard_v170():
+    """Ett 0,2 C-steg i 45-minutersfönstret (0,27 K/h) får inte pausa
+    inlärningen. Det var precis det som small tre gånger 14/12."""
+    a = _auto(setpoint_c=21.0, learn_slope_max_c_h=0.3, room_res_c=0.2)
+    now = 1_000_000.0
+    hist = [(now - 2700, 21.0), (now - 1350, 21.0), (now - 60, 21.2)]
+    reg, _ = app.auto_regulate(a, (now, 21.2), hist, -5.0, None, None, now, 0.0)
+    assert reg["slope"] is not None and abs(reg["slope"]) < 0.4
+    assert reg["slope_hold"] is False
+    # tre trappor (0,6 C) ska däremot pausa
+    hist2 = [(now - 2700, 21.0), (now - 1350, 21.2), (now - 60, 21.6)]
+    reg2, _ = app.auto_regulate(a, (now, 21.6), hist2, -5.0, None, None, now, 0.0)
+    assert reg2["slope_hold"] is True
+
+
+def test_defaults_are_sized_for_a_slow_wireless_sensor_v170():
+    """Fältfiltret måste spänna flera prover: 3 h ger 3-4 prover vid 50 min
+    kadens. 30 min gav 0-1, och då föll filtret på det momentana 0,2 C-värdet
+    rakt in i k_p."""
+    a = app.DEFAULT_CONFIG["auto"]
+    assert a["avg_window_s"] >= 7200
+    assert a["room_res_c"] == 0.2
+    assert a["learn_slope_max_c_h"] >= 0.6
+    # och kravet i auto_regulate är halva fönstret => minst 1,5 h historik
+    now = 1_000_000.0
+    hist = [(now - 5400, 21.0), (now - 2700, 21.2), (now - 60, 21.4)]
+    reg, _ = app.auto_regulate(_auto(setpoint_c=21.0), (now, 21.4), hist,
+                               -5.0, None, None, now, 0.0)
+    assert abs(reg["ar_c"] - 21.2) < 0.05        # medel av tre, inte 21,4
+
+
+def test_the_episode_uses_the_raw_room_not_the_three_hour_mean_v170():
+    """Ett kaminlyft är minst 0,6 K = tre kvantsprång, så det behöver ingen
+    filtrering. Ett 3-h-medel hade öppnat episoden en timme för sent - men
+    bias (±0,3 K) måste fortfarande se det filtrerade värdet."""
+    a = _auto(setpoint_c=22.0)
+    now = 1_000_000.0
+    # 3 h historik som ligger på 22,0, men det MOMENTANA värdet är 24,4
+    hist = [(now - 10000, 22.0), (now - 5000, 22.0), (now - 60, 22.0)]
+    reg = None
+    for i in range(70):                       # 35 min => bekräftelsefönstret
+        t = now + i * 30
+        reg, _ = app.auto_regulate(a, (t, 24.4), hist, -5.0, None, None, t, 0.0)
+    assert reg["kamin_active"] is True        # råvärdet öppnar episoden
+    assert abs(reg["ar_c"] - 22.0) < 0.05     # men filtret står kvar på 22,0
+    assert reg["err"] < 0.1                   # ...och bias ser inget fel
+    # utslaget räknas på råvärdet: (24,4 - 22,0) * 5,0 = -12 => klippt till -10
+    assert reg["kamin_corr"] == -10.0
+    assert reg["kamin_room_c"] == 24.4
+
+
+# ---------------------------------------------------------------------------
+# v1.7.1: indexera minnet på det som driver kurvan
+#
+# Med koldfaktor_gain = 0 får RVA:n bara `ute` (din konfig: offset, pre, kold,
+# sol alla 0,0). Då är köldfaktorn ett index på något anläggningen aldrig ser.
+# ---------------------------------------------------------------------------
+
+def test_band_memory_keys_on_the_curve_driver_v171():
+    """Samma ute men olika vind ska hamna i SAMMA band när vindtermen är av."""
+    a = _auto(setpoint_c=22.5)
+    now = 1_000_000.0
+    # kold -14 (blåsigt) men ute -5: med band_ref hamnar vi i bandet för -5
+    reg, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                               -14.0, None, None, now, 0.0, band_ref=-5.0)
+    assert reg["band"] == -5
+    # utan band_ref är det köldfaktorn som styr (gamla beteendet)
+    reg2, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                                -14.0, None, None, now, 0.0)
+    assert reg2["band"] == -15
+    # och interpoleringen följer samma källa
+    a["bands"] = {"-10": 0.0, "-5": 2.0, "0": 4.0}
+    reg3, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                                -14.0, None, None, now, 0.0, band_ref=-7.5)
+    assert reg3["band"] == -10
+    assert reg3["bias"] == 1.0          # halvvägs -10..-5, inte band -10 rakt av
+
+
+def test_band_ref_falls_back_safely_v171():
+    a = _auto(setpoint_c=22.5)
+    now = 1_000_000.0
+    for bad in (None, "x"):
+        reg, _ = app.auto_regulate(a, (now, 22.5), [(now - 1500, 22.5)],
+                                   -14.0, None, None, now, 0.0, band_ref=bad)
+        assert reg["band"] == -15       # kold gäller när band_ref inte duger
+
+
+# ---------------------------------------------------------------------------
+# v1.7.2: nya defaultvarden nar fram till en BEFINTLIG config, och
+# kurvkommissioneringen vagrar kommissionera ett minne som inte ar en rat linje
+#
+# Bakgrund (Eriks config.json 14/12): forknippningen var att de tva forsta
+# andringarna aldrig nadde honom - merge() fyller bara SAKNADE nycklar, och
+# configen hade redan 1800 / 0,3 / 3,0. Har ligger de kvar for alltid.
+# ---------------------------------------------------------------------------
+
+def test_new_defaults_reach_an_existing_config_v172():
+    """De tre gamla defaultsen hojs vid start; handjusterade varden lams i fred.
+
+    3,0 / 1800 / 0,3 ar EXAKT de gamla defaults som var i drift nar felet
+    upptacktes, sa de kan inte vara medvetna val. Allt annat ar ett val.
+    """
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+    old_new = (("max_correction_c", 3.0, 10.0),
+               ("avg_window_s", 1800, 10800),
+               ("learn_slope_max_c_h", 0.3, 0.8))
+    for key, old, new in old_new:
+        # (a) den gamla defaulten -> hojs
+        d = _P(_tf.mkdtemp(prefix="mrh-v172-"))
+        cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+        cfg["auto"][key] = old
+        (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+        old_path = app.CONFIG_PATH
+        app.CONFIG_PATH = d / "config.json"
+        try:
+            got = app.load_config()["auto"][key]
+        finally:
+            app.CONFIG_PATH = old_path
+        assert got == new, (key, old, got)
+
+        # (b) ett handjusterat varde lamnas i fred
+        for hand in (900, 3600, 7200) if key == "avg_window_s" else (5.0, 12.0):
+            d = _P(_tf.mkdtemp(prefix="mrh-v172-"))
+            cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+            cfg["auto"][key] = hand
+            (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+            old_path = app.CONFIG_PATH
+            app.CONFIG_PATH = d / "config.json"
+            try:
+                got = app.load_config()["auto"][key]
+            finally:
+                app.CONFIG_PATH = old_path
+            assert got == hand, (key, hand, got)
+
+    # defaultsen sjalva ar nu de nya (dvs en ny installation far ratt direkt)
+    a = app.DEFAULT_CONFIG["auto"]
+    assert a["max_correction_c"] == 10.0
+    assert a["avg_window_s"] == 10800
+    assert a["learn_slope_max_c_h"] == 0.8
+
+
+def test_the_three_migrations_do_not_touch_other_keys_v172():
+    """Migreringen far inte rora nagon annan nyckel - sarskilt inte bandminnet,
+    som ar inlart och dyrt att bygga upp igen."""
+    import json as _json
+    import tempfile as _tf
+    from pathlib import Path as _P
+    d = _P(_tf.mkdtemp(prefix="mrh-v172-"))
+    cfg = _json.loads(_json.dumps(app.DEFAULT_CONFIG))
+    cfg["auto"]["max_correction_c"] = 3.0
+    cfg["auto"]["avg_window_s"] = 1800
+    cfg["auto"]["learn_slope_max_c_h"] = 0.3
+    cfg["auto"]["bands"] = {"-10": -2.57, "-5": -1.443}
+    cfg["auto"]["k_p"] = 0.7
+    (d / "config.json").write_text(_json.dumps(cfg), encoding="utf-8")
+    old_path = app.CONFIG_PATH
+    app.CONFIG_PATH = d / "config.json"
+    try:
+        got = app.load_config()["auto"]
+    finally:
+        app.CONFIG_PATH = old_path
+    assert got["bands"] == {"-10": -2.57, "-5": -1.443}
+    assert got["k_p"] == 0.7
+
+
+def test_commission_refuses_an_inconsistent_memory_v172():
+    """Ett minne som inte ar en rat linje i (20 - kold) kan ingen kurva uttrycka.
+
+    Eriks config 14/12: {-15: +0,74, -10: -2,57, -5: -1,44, 0: -0,07} sager att
+    huset behover MER varme vid -15 an vid -10. Residualen 1,17 K ar 20-100
+    ganger ett friskt minne (0,01-0,06). Da ska verktyget saga ifran i stallet
+    for att foresla en rad 64 ur bruset.
+    """
+    o = app.commission_curve({"-15": 0.737, "-10": -2.57,
+                              "-5": -1.443, "0": -0.07})
+    assert o["consistent"] is False
+    assert o["mode"] == "none"
+    assert o["tvw_table"] == []                    # inget forslag alls
+    assert "går INTE att förklara" in o["hint"]
+    assert "nollställ det" in o["hint"]
+    # inget foretagsamt: raderna star kvar dar de star
+    assert o["shift_change_k"] == 0.0
+    assert o["s1_change"] == 0.0
+
+    # ett friskt, plant minne passerar - det ar vara uppmatta -1,3 K
+    ok = app.commission_curve({"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                               "0": -1.32, "5": -1.28})
+    assert ok["consistent"] is True and ok["mode"] == "shift"
+    assert ok["residual_k"] <= 0.1 and ok["shift_change_k"] == -1.3
+
+    # ett friskt, LUTANDE minne passerar ocksa. Spridningen ar 1,8 K - en
+    # riktig lutning har per definition stor spridning, sa spridningen far
+    # aldrig vara provet (det var fel i ett forsta utkast).
+    tilt = app.commission_curve({"-15": -2.4, "-10": -1.9, "-5": -1.3,
+                                 "0": -1.0, "5": -0.6})
+    assert tilt["consistent"] is True and tilt["mode"] == "pair"
+    assert tilt["corr_spread"] > 1.5               # ...och anda godkand
+
+
+def test_commission_always_reports_consistency_v172():
+    """Faltets ska alltid finnas - aven helt utan minne - sa att vyn kan lita
+    pa det utan att krascha pa en KeyError."""
+    for bands in ({}, None, {"-5": -1.3}):
+        o = app.commission_curve(bands)
+        assert o["consistent"] is True             # tomt minne ar inte fel
+
+
+def test_dashboard_hides_the_advice_for_an_inconsistent_memory_v172():
+    """Stodjer vyn ut ett forslag pa ett kontaminerat minne ar det varre an
+    ingen rad alls: da staller man in en kurva efter en brasa."""
+    app.CONFIG["mqtt"]["host"] = "broker.test"
+    saved_bands = dict(app.CONFIG["auto"].get("bands") or {})
+    saved_last = app._state.get("last_reg")
+    try:
+        app._state["last_reg"] = None
+        app.CONFIG["auto"]["bands"] = {"-15": 0.737, "-10": -2.57,
+                                       "-5": -1.443, "0": -0.07}
+        content = app.dashboard().content
+        assert "Kurvkommissionering" in content
+        assert "går INTE att förklara" in content
+        assert "Föreslaget" not in content          # ingen tabell med rad 60/64
+        assert "gasa och bromsa" not in content     # ingen "återstår ±x K"
+
+        app.CONFIG["auto"]["bands"] = {}
+        empty = app.dashboard().content
+        assert "Kurvkommissionering" in empty
+        assert "Föreslaget" not in empty            # tomt minne: inget att röra
+
+        app.CONFIG["auto"]["bands"] = {"-15": -1.4, "-10": -1.35, "-5": -1.3,
+                                       "0": -1.32, "5": -1.28}
+        good = app.dashboard().content
+        assert "Föreslaget" in good and "gasa och bromsa" in good
+    finally:
+        app.CONFIG["auto"]["bands"] = saved_bands
+        app._state["last_reg"] = saved_last
+        app.CONFIG["mqtt"]["host"] = ""
+
+
+# ---------------------------------------------------------------------------
+# v1.7.3: chipen "Inlärning PÅ (shadow)" lovade mer än den höll
+#
+# Med learn_in_shadow "off" lär bias ingenting (bias_hold = shadow_freeze),
+# k_upp ingenting (kräver active), och bara balanseffekten lär vidare. Etiketten
+# tittade bara på auto.enabled och injector.mode, så den sa "PÅ" om en
+# inlärning som var fryst.
+# ---------------------------------------------------------------------------
+
+def test_the_shadow_chip_says_what_actually_learns_v173():
+    saved = (app.CONFIG["auto"].get("enabled"),
+             app.CONFIG["auto"].get("learn_in_shadow"),
+             dict(app.CONFIG["injector"]))
+    old_host = app.CONFIG["mqtt"]["host"]
+    old_last = app._state.get("last_reg")
+    try:
+        app.CONFIG["mqtt"]["host"] = "broker.test"
+        app._state["last_reg"] = None
+        app.CONFIG["auto"]["enabled"] = "on"
+        app.CONFIG["injector"]["mode"] = "shadow"
+
+        # (a) standardfallet: bara balanseffekten lär - och det ska stå
+        app.CONFIG["auto"]["learn_in_shadow"] = "off"
+        c = app.dashboard().content
+        assert "bara balanseffekten lär" in c
+        assert "Inlärning PÅ (shadow)" not in c
+
+        # (b) med learn_in_shadow "on" lär bias också - då får den säga PÅ
+        app.CONFIG["auto"]["learn_in_shadow"] = "on"
+        c = app.dashboard().content
+        assert "allt lär" in c
+
+        # (c) active: reglerar
+        app.CONFIG["injector"]["mode"] = "active"
+        c = app.dashboard().content
+        assert "Reglering PÅ (active)" in c
+
+        # (d) avstängd regulator är alltid AV, oavsett läge
+        app.CONFIG["auto"]["enabled"] = "off"
+        c = app.dashboard().content
+        assert "Inlärning AV" in c
+    finally:
+        (app.CONFIG["auto"]["enabled"],
+         app.CONFIG["auto"]["learn_in_shadow"],
+         app.CONFIG["injector"]) = saved[0], saved[1], saved[2]
+        app.CONFIG["mqtt"]["host"] = old_host
+        app._state["last_reg"] = old_last
+
+
+# ---------------------------------------------------------------------------
+# v1.7.4: `docker compose pull` maste fungera
+#
+# Compose hoppar over tjanster som har `build:` ("skipped: buildable"). Sa
+# lange build lag i docker-compose.yml fanns det alltsa ingenting att hamta -
+# en ny tagg kunde se deployad ut utan att vara det. Regeln ar enkel nog att
+# lasa ur filen: huvudfilen far INTE innehalla build, och byggfilen maste gora det.
+# ---------------------------------------------------------------------------
+
+def test_the_compose_file_can_be_pulled_v174():
+    import re as _re
+    root = HERE.parent
+    main = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    build = (root / "docker-compose.build.yml").read_text(encoding="utf-8")
+    # huvudfilen: en image fran registret, ingen lokal build
+    assert _re.search(r"^\s+image:\s*ghcr\.io/eswede/mqtt-rva-heat:",
+                      main, _re.M)
+    assert not _re.search(r"^\s+build:", main, _re.M), \
+        "build: i docker-compose.yml gor att `docker compose pull` hoppar over tjänsten"
+    # byggfilen: motsatsen, och den ar fristaende (egen image + eget build)
+    assert _re.search(r"^\s+build:\s*\.", build, _re.M)
+    assert "--build" not in main          # fel instruktion i huvudfilen
