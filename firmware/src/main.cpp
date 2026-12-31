@@ -125,6 +125,7 @@ Preferences  prefs;
 
 float    rAB          = R_AB_DEFAULT;  // kalibrerat värde (läses från NVS)
 float    rW           = R_W_DEFAULT;   // kalibrerat värde (läses från NVS)
+float    tempOff      = 0.0f;         // temperatur-offset mot RVA:ns avläsning (NVS, via esp32/cmd)
 
 bool     relayOn      = false;   // speglar GPIO5
 bool     brainOffline = false;   // hjärnans LWT säger "offline"
@@ -199,7 +200,7 @@ void releaseRelay(const char* why) {
 // Applicera en temperatur: ställ digipoten FÖRST, slå sedan till reläet.
 // Då ser RVA aldrig ett gammalt digipotvärde i växlingsögonblicket.
 void engage(float t) {
-  float   r    = qacResistance(t);
+  float   r    = qacResistance(t + tempOff);   // tempOff kompenserar RVA:ns egen avläsning
   uint8_t code = codeForResistance(r);
   setWiper(code);
   if (!relayOn) {
@@ -241,6 +242,7 @@ void publishStatus() {
   doc["ntp"]      = ntpSynced();
   doc["r_ab"]     = rAB;
   doc["r_w"]      = rW;
+  doc["temp_offset_c"] = tempOff;
   doc["uptime_s"] = millis() / 1000;
   doc["rssi"]     = WiFi.RSSI();
   char buf[384];
@@ -332,6 +334,11 @@ void onCommand(const char* payload) {
     if (v >= 0.0f && v <= 300.0f) { rW = v; prefs.putFloat("r_w", v); saved = true; }
     else Serial.printf("[CMD] r_w=%.0f orimligt, ignoreras\n", v);
   }
+  if (doc["temp_offset_c"].is<float>()) {
+    float v = doc["temp_offset_c"].as<float>();
+    if (v >= -10.0f && v <= 10.0f) { tempOff = v; prefs.putFloat("temp_off", v); saved = true; }
+    else Serial.printf("[CMD] temp_offset_c=%.1f orimligt, ignoreras\n", v);
+  }
   if (saved) Serial.printf("[CMD] kalibrering sparad: r_ab=%.0f r_w=%.0f\n", rAB, rW);
 
   // Testkod för mätning: bara när reläet är AV, så att RVA aldrig påverkas.
@@ -411,6 +418,7 @@ void setup() {
   prefs.begin("injector", false);
   rAB = prefs.getFloat("r_ab", R_AB_DEFAULT);
   rW  = prefs.getFloat("r_w",  R_W_DEFAULT);
+  tempOff = prefs.getFloat("temp_off", 0.0f);
   Serial.printf("[CAL] r_ab=%.0f ohm r_w=%.0f ohm\n", rAB, rW);
 
   // SPI: CS styrs manuellt, därför -1 som ss.
