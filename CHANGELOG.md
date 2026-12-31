@@ -732,3 +732,7 @@ och som tar bort de sätt den kunde ljuga på.
   - `docker-build` syns nu bland PR-checkarna, vid sidan av `test` och
     `firmware-compile` — tidigare fanns ingen dockerkontroll alls förrän vid
     release.
+
+## v1.7.12 (2026-12-31)
+- **ESP32: nytt kalibreringsfalt `temp_offset_c`** (NVS, via `mqtt-rva-heat/esp32/cmd`, syns i status-JSON). `engage()` räknar nu `qacResistance(t + tempOff)`, så RVA:ns egen avläsning (rad 19, TAakt) stämmer överens med Inject som hjärnan skickar. Uppmätt live: RVA läste ~3,1 °C lågt mot Siemens QAC31-tabellen (#58)
+- **Web UI: hint under `offset_c`** i /tuning om att fältet även kan användas för att kompensera RVA:ns display-avvikelse på rad 19 (#57)
