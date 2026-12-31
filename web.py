@@ -576,7 +576,7 @@ def dashboard():
                 "den måste korrigera per köldfaktorband. Är kurvan rätt är svaret "
                 "noll — då behövs bara gas och broms. Verktyget räknar om "
                 "minnet till RVA:ns egna parametrar. <b>Det rör ingenting</b>; "
-                "du ställer själv in värdena på enheten.</p>")
+                "du ställer själv in värdena på enheten. <b>Ratten ska stå på börvärdet</b> (samma som Mål rumstemperatur).</p>")
         bands_note = (f"<p class=\"muted\">Inlärda band: {cc['n']} st, "
                       f"medelkorrigering {cc['corr_mean']:+.2f} °C, spridning "
                       f"{cc['corr_spread']:.2f} °C, rest {cc['residual_k']:.2f} K "
@@ -592,7 +592,7 @@ def dashboard():
             commission = (head
                     + "<table><tr><th>Rad</th><th>Nu</th><th>Föreslaget</th>"
                     "<th>Ändring</th></tr>"
-                    f"<tr><td>17/60 — kurva = lutning S1 (3.15)</td><td>{cc['s1_current']}</td>"
+                    f"<tr><td>17 — kurva (S1, manuell 3.15)</td><td>{cc['s1_current']}</td>"
                     f"<td>{cc['s1_recommended']}</td><td>{cc['s1_change']:+.2f}</td></tr>"
                     f"<tr><td>64 — parallellförskjutning (4.14)</td>"
                     f"<td>{cc['shift_current_k']:+.1f} K</td>"
