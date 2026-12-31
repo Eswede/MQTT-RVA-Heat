@@ -437,6 +437,14 @@ TUNE_T = """
 <span class="muted">hårdkodat +20 °C (RVA sommarläge vid ~18 °C inne; kläms dit automatiskt)</span>
 <input name="hw_max_c" id="hw_max_c" value="{{i['hw_max_c']}}"></div>
 
+<div class="card col"><label for="rva_s1">RVA kurva (rad 17) = S1</label>
+<span class="muted">kurvnummer på rad 17 på RVA:n (t.ex. 11); används av kurvkommissioneringen nedan</span>
+<input name="rva_s1" id="rva_s1" value="{{a.get('rva_s1', 13.0)}}"></div>
+
+<div class="card col"><label for="rva_shift_k">RVA rad 64 parallellförskjutning (K)</label>
+<span class="muted">värdet som står på rad 64 på RVA:n (−4,5…+4,5 K)</span>
+<input name="rva_shift_k" id="rva_shift_k" value="{{a.get('rva_shift_k', 0.0)}}"></div>
+
 <div class="card col"><label for="pub">Publicera Inject/Influence</label>
 <select name="pub" id="pub"><option value="on" {{p1}}>on</option>
 <option value="off" {{p2}}>off</option></select></div>
@@ -568,7 +576,7 @@ def dashboard():
                 "den måste korrigera per köldfaktorband. Är kurvan rätt är svaret "
                 "noll — då behövs bara gas och broms. Verktyget räknar om "
                 "minnet till RVA:ns egna parametrar. <b>Det rör ingenting</b>; "
-                "du ställer själv in värdena på enheten.</p>")
+                "du ställer själv in värdena på enheten. <b>Ratten ska stå på börvärdet</b> (samma som Mål rumstemperatur).</p>")
         bands_note = (f"<p class=\"muted\">Inlärda band: {cc['n']} st, "
                       f"medelkorrigering {cc['corr_mean']:+.2f} °C, spridning "
                       f"{cc['corr_spread']:.2f} °C, rest {cc['residual_k']:.2f} K "
@@ -584,9 +592,9 @@ def dashboard():
             commission = (head
                     + "<table><tr><th>Rad</th><th>Nu</th><th>Föreslaget</th>"
                     "<th>Ändring</th></tr>"
-                    f"<tr><td>60 — lutning S1 (3.15)</td><td>{cc['s1_current']}</td>"
+                    f"<tr><td>17 — kurvlutning</td><td>{cc['s1_current']}</td>"
                     f"<td>{cc['s1_recommended']}</td><td>{cc['s1_change']:+.2f}</td></tr>"
-                    f"<tr><td>64 — parallellförskjutning (4.14)</td>"
+                    f"<tr><td>64 — parallellförskjutning</td>"
                     f"<td>{cc['shift_current_k']:+.1f} K</td>"
                     f"<td>{cc['shift_recommended_k']:+.1f} K</td>"
                     f"<td>{cc['shift_change_k']:+.1f} K</td></tr></table>"
@@ -1075,7 +1083,7 @@ def tune_get():
     a = CONFIG["auto"]
     rec = _state["samples"].get("indoor_temp_c")
     ar = f"{rec['value']:.1f}" if rec else "-"
-    return render(TUNE_T, active="styrning", i=i,
+    return render(TUNE_T, active="styrning", i=i, a=a,
                   ar=ar, bor=a["setpoint_c"],
                   auto_on=(a.get("enabled") == "on"),
                   learn_table=Markup(bands_and_status()),
@@ -1132,6 +1140,14 @@ def _tune_apply(f) -> None:
         pass
     if i["pre_hours"] != old_ph:
         _mqtt_rebuild.set()   # oppublicera discovery: ny horisont i namnen
+    for k, lo, hi in (("rva_s1", 2.5, 40.0), ("rva_shift_k", -4.5, 4.5)):
+        try:
+            v = max(lo, min(hi, float(f.get(k) or 0)))
+        except ValueError:
+            continue
+        if abs(float(i.get(k, 0) or 0) - v) > 1e-9:
+            log_change(f"rva:{k}", f"/tuning: {k} {i.get(k)} -> {v}")
+        i[k] = v
     CONFIG["publish"]["inject"] = "off" if f.get("pub") == "off" else "on"
     save_config(CONFIG)
 

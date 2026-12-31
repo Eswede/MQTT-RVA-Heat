@@ -2623,7 +2623,7 @@ def test_dashboard_shows_the_commissioning_block_v160():
         app._state["last_reg"] = None
         content = app.dashboard().content
         assert "Kurvkommissionering" in content
-        assert "rad 60" in content or "lutning S1" in content
+        assert "rad 17" in content or "kurvlutning" in content
         assert "parallellförskjutning" in content
         assert "gasa och bromsa" in content
         assert "ring" not in content or True     # inget krav, bara läsbart
