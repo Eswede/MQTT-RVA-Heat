@@ -736,3 +736,6 @@ och som tar bort de sätt den kunde ljuga på.
 ## v1.7.12 (2026-12-31)
 - **ESP32: nytt kalibreringsfalt `temp_offset_c`** (NVS, via `mqtt-rva-heat/esp32/cmd`, syns i status-JSON). `engage()` räknar nu `qacResistance(t + tempOff)`, så RVA:ns egen avläsning (rad 19, TAakt) stämmer överens med Inject som hjärnan skickar. Uppmätt live: RVA läste ~3,1 °C lågt mot Siemens QAC31-tabellen (#58)
 - **Web UI: hint under `offset_c`** i /tuning om att fältet även kan användas för att kompensera RVA:ns display-avvikelse på rad 19 (#57)
+
+## v1.7.13 (2026-12-31)
+- **/tuning: nya fält för RVA:ns egna inställningar** — "RVA kurva (rad 17)" (`rva_s1`) och "RVA rad 64 parallellförskjutning (K)" (`rva_shift_k`). Kurvkommissioneringstabellen använder dessa som "Nu"-baseline och är märkt "17 — kurvlutning" / "64 — parallellförskjutning", plus notis att ratten ska stå på börvärdet (#60)
