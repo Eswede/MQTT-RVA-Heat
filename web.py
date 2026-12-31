@@ -592,9 +592,9 @@ def dashboard():
             commission = (head
                     + "<table><tr><th>Rad</th><th>Nu</th><th>Föreslaget</th>"
                     "<th>Ändring</th></tr>"
-                    f"<tr><td>17 — kurva (S1, manuell 3.15)</td><td>{cc['s1_current']}</td>"
+                    f"<tr><td>17 — kurvlutning</td><td>{cc['s1_current']}</td>"
                     f"<td>{cc['s1_recommended']}</td><td>{cc['s1_change']:+.2f}</td></tr>"
-                    f"<tr><td>64 — parallellförskjutning (4.14)</td>"
+                    f"<tr><td>64 — parallellförskjutning</td>"
                     f"<td>{cc['shift_current_k']:+.1f} K</td>"
                     f"<td>{cc['shift_recommended_k']:+.1f} K</td>"
                     f"<td>{cc['shift_change_k']:+.1f} K</td></tr></table>"
