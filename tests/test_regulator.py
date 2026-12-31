@@ -3052,3 +3052,32 @@ def test_the_compose_file_can_be_pulled_v174():
     # byggfilen: motsatsen, och den ar fristaende (egen image + eget build)
     assert _re.search(r"^\s+build:\s*\.", build, _re.M)
     assert "--build" not in main          # fel instruktion i huvudfilen
+
+
+def test_rva_change_shifts_bands_once_only():
+    """v1.7.15: /tuningandring av rva_shift_k skiftar bandminnet med -delta,
+    och bara en gang (applied-markor skyddar mot upprepade skift)."""
+    import web as webmod
+    from state import CONFIG
+    a = CONFIG["auto"]
+    a["bands"] = {"0": 1.0, "-5": 0.5}
+    a["rva_shift_k"] = -1.0
+    a.pop("rva_shift_k_applied", None)
+
+    class F(dict):
+        def get(self, k, d=None):
+            return super().get(k, d)
+
+    webmod._tune_apply(F({"mode": "active", "rva_shift_k": "-1.5"}))
+    assert abs(a["bands"]["0"] - 1.5) < 1e-9   # 1.0 - (-0.5)
+    assert abs(a["bands"]["-5"] - 1.0) < 1e-9
+    assert a["rva_shift_k_applied"] == -1.5
+
+    # andra gang samma vaerde -> inget nytt skift
+    webmod._tune_apply(F({"mode": "active", "rva_shift_k": "-1.5"}))
+    assert abs(a["bands"]["0"] - 1.5) < 1e-9
+
+    # tredje gang nytt vaerde -> bara differensen skiftas
+    webmod._tune_apply(F({"mode": "active", "rva_shift_k": "-2.0"}))
+    assert abs(a["bands"]["0"] - 2.0) < 1e-9   # 1.5 - (-0.5)
+    assert a["rva_shift_k_applied"] == -2.0
