@@ -1140,14 +1140,44 @@ def _tune_apply(f) -> None:
         pass
     if i["pre_hours"] != old_ph:
         _mqtt_rebuild.set()   # oppublicera discovery: ny horisont i namnen
+    ra = CONFIG["auto"]
     for k, lo, hi in (("rva_s1", 2.5, 40.0), ("rva_shift_k", -4.5, 4.5)):
         try:
             v = max(lo, min(hi, float(f.get(k) or 0)))
         except ValueError:
             continue
-        ra = CONFIG["auto"]
-        if abs(float(ra.get(k, 0) or 0) - v) > 1e-9:
-            log_change(f"rva:{k}", f"/tuning: {k} {ra.get(k)} -> {v}")
+        old_v = ra.get(k)
+        if old_v is None or abs(float(old_v) - v) <= 1e-9:
+            ra[k] = v
+            continue
+        # v1.7.15: nar RVA:ns egna vaerde aendras ska bandminnet folja med,
+        # sa att inlningen fortsatter utan att borja om. Skydd: vi sparar
+        # vad som faktiskt applicerats (rva_*_applied) sa flera aendringar i rad
+        # bara skiftar differensen, aldrig hela vaerdet igen.
+        applied = ra.get(k + "_applied")
+        if applied is not None and abs(float(applied) - float(old_v)) > 1e-9:
+            log_change(f"rva:{k}", f"/tuning: {k} {old_v} -> {v} men applied={applied} (hoppar bandskift)")
+        else:
+            delta = v - float(old_v)
+            bands = ra.get("bands") or {}
+            if k == "rva_shift_k":
+                for bk in list(bands.keys()):
+                    try:
+                        bands[bk] = float(bands[bk]) - delta
+                    except (TypeError, ValueError):
+                        pass
+                log_change(f"rva:{k}", f"/tuning: {k} {old_v} -> {v}, bandminne skiftat {-delta:+.2f} K")
+            else:
+                # lutning: skala minnet proportionellt (S1 aendras => korrigering skalar)
+                ratio = v / float(old_v) if float(old_v) else 1.0
+                for bk in list(bands.keys()):
+                    try:
+                        bands[bk] = float(bands[bk]) * ratio
+                    except (TypeError, ValueError):
+                        pass
+                log_change(f"rva:{k}", f"/tuning: {k} {old_v} -> {v}, bandminne skalat x{ratio:.3f}")
+            ra["bands"] = bands
+            ra[k + "_applied"] = v
         ra[k] = v
     CONFIG["publish"]["inject"] = "off" if f.get("pub") == "off" else "on"
     save_config(CONFIG)
