@@ -1083,7 +1083,7 @@ def tune_get():
     a = CONFIG["auto"]
     rec = _state["samples"].get("indoor_temp_c")
     ar = f"{rec['value']:.1f}" if rec else "-"
-    return render(TUNE_T, active="styrning", i=i,
+    return render(TUNE_T, active="styrning", i=i, a=a,
                   ar=ar, bor=a["setpoint_c"],
                   auto_on=(a.get("enabled") == "on"),
                   learn_table=Markup(bands_and_status()),
@@ -1145,9 +1145,9 @@ def _tune_apply(f) -> None:
             v = max(lo, min(hi, float(f.get(k) or 0)))
         except ValueError:
             continue
-        if abs(float(CONFIG["rva"].get(k, 0) or 0) - v) > 1e-9:
-            log_change(f"rva:{k}", f"/tuning: {k} {CONFIG['rva'].get(k)} -> {v}")
-        CONFIG["rva"][k] = v
+        if abs(float(i.get(k, 0) or 0) - v) > 1e-9:
+            log_change(f"rva:{k}", f"/tuning: {k} {i.get(k)} -> {v}")
+        i[k] = v
     CONFIG["publish"]["inject"] = "off" if f.get("pub") == "off" else "on"
     save_config(CONFIG)
 
