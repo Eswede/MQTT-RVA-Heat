@@ -1145,9 +1145,10 @@ def _tune_apply(f) -> None:
             v = max(lo, min(hi, float(f.get(k) or 0)))
         except ValueError:
             continue
-        if abs(float(i.get(k, 0) or 0) - v) > 1e-9:
-            log_change(f"rva:{k}", f"/tuning: {k} {i.get(k)} -> {v}")
-        i[k] = v
+        ra = CONFIG["auto"]
+        if abs(float(ra.get(k, 0) or 0) - v) > 1e-9:
+            log_change(f"rva:{k}", f"/tuning: {k} {ra.get(k)} -> {v}")
+        ra[k] = v
     CONFIG["publish"]["inject"] = "off" if f.get("pub") == "off" else "on"
     save_config(CONFIG)
 
