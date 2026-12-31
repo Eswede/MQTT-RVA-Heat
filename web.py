@@ -410,7 +410,7 @@ TUNE_T = """
  <option value="active" {{sel2}}>active</option></select></div>
 
 <div class="card col"><label for="offset_c">offset_c</label>
-<span class="muted">konstant påverkan (rek −10…+10 °C); positiv = energibesparing</span>
+<span class="muted">konstant påverkan (rek −10…+10 °C); positiv = energibesparing. Kan även användas för att kompensera RVA:ns egen avläsning: om rad 19 (TAakt) visar ett konstant annat värde än Inject, justera offset_c tills de stämmer överens</span>
 <input name="offset_c" id="offset_c" value="{{i['offset_c']}}"></div>
 
 <div class="card col"><label for="pre_gain">pre_gain</label>
