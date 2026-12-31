@@ -739,3 +739,6 @@ och som tar bort de sätt den kunde ljuga på.
 
 ## v1.7.13 (2026-12-31)
 - **/tuning: nya fält för RVA:ns egna inställningar** — "RVA kurva (rad 17)" (`rva_s1`) och "RVA rad 64 parallellförskjutning (K)" (`rva_shift_k`). Kurvkommissioneringstabellen använder dessa som "Nu"-baseline och är märkt "17 — kurvlutning" / "64 — parallellförskjutning", plus notis att ratten ska stå på börvärdet (#60)
+
+## v1.7.14 (2026-12-31)
+- **Fix:** /tuning-fälten `rva_s1` (rad 17 kurvlutning) och `rva_shift_k` (rad 64 parallellförskjutning) sparades i fel config-sektion (`injector`); kurvkommissioneringen läser `auto`, så tabellen visade alltid 13,0/0,0. Nu sparas till rätt sektion (#62)
