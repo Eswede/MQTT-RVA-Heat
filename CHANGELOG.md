@@ -742,3 +742,6 @@ och som tar bort de sätt den kunde ljuga på.
 
 ## v1.7.14 (2026-12-31)
 - **Fix:** /tuning-fälten `rva_s1` (rad 17 kurvlutning) och `rva_shift_k` (rad 64 parallellförskjutning) sparades i fel config-sektion (`injector`); kurvkommissioneringen läser `auto`, så tabellen visade alltid 13,0/0,0. Nu sparas till rätt sektion (#62)
+
+## v1.7.15 (2026-12-31)
+- **Bandminnet följer nu RVA:ns egna ändringar:** när `rva_shift_k` (rad 64) ändras i /tuning skiftas hela bandminnet med −Δ, och när `rva_s1` (rad 17) ändras skalas det proportionellt — inlärningen fortsätter utan att börja om. Skydd via `rva_*_applied`: flera ändringar i rad skiftar bara differensen (#64)
